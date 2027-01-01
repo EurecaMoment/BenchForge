@@ -103,7 +103,9 @@ def test_source_plan_obeys_permissions_and_only_admitted_revisions():
               'per_template': {'new': {'required_items': 10, 'production_route': {'world_program': 'w'}}}}
     receipt = planning_work(plan, {'assessment_path': 'plan.json'}, supply=supply)
     assert not receipt['allow_new_scenes']
-    assert [row['operation'] for row in receipt['actions']] == ['find_equivalent_measurement', 'validate_revised_plan']
+    assert [row['operation'] for row in receipt['actions']] == [
+        'find_equivalent_measurement', 'inspect_program_contract', 'validate_revised_plan']
+    assert receipt['actions'][1]['arguments'] == {'action': 'guide'}
     assert unmet_source_domains(supply, [{}]) == {'new': 'world program w'}
     assert not unmet_source_domains(supply, [{'world_program': 'w'}])
     task = {'target_step': 'collect', 'operation': 'collect_evidence',

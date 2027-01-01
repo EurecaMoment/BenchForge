@@ -372,7 +372,12 @@ def includes_pixel(polygon, pixel):
     return inside
 
 
-def region_members(capture, p):
+def region_operands(capture, p):
+    """Project the same candidate roster for the public packet and native truth."""
+    from capabilities.data_acquisition.measurements.public_measurements import (
+        calibrated_intrinsics, pixel_center_offset,
+    )
+
     view = capture.view(0)
     guidance = ('The public image region must be a finite polygon. Supply parameters.region as '
                 'an array of at least three [column, row] pixel pairs in the certified image. '
@@ -387,17 +392,31 @@ def region_members(capture, p):
     camera = view['camera']
     matrix = transform(camera)
     entities = capture.entities()
-    members = []
-    for identifier in entities:
+    matrix_k = calibrated_intrinsics(camera['K'])
+    offset = pixel_center_offset(camera)
+    candidates = p.get('candidates')
+    if 'candidates' in p and (not isinstance(candidates, list) or not candidates
+            or not all(isinstance(key, str) and key.strip() for key in candidates)
+            or len(set(candidates)) != len(candidates)):
+        raise ParameterError('candidates', 'Use a nonempty list of distinct visible entity IDs.')
+    projected = {}
+    for identifier in (entities if candidates is None else candidates):
         if not visible(view, identifier):
             continue
         x, y, z_back = matrix[:3, :3] @ (center(entities, identifier) - matrix[3, :3])
         if z_back >= 0:
             continue
-        pixel = (np.asarray(camera['K']) @ [x / -z_back, y / z_back, 1])[:2] - camera['pixel_center_offset_px']
-        if includes_pixel(polygon, pixel):
-            members.append(identifier)
-    return {'ids': sorted(members)}
+        pixel = (matrix_k @ [x / -z_back, y / z_back, 1])[:2] - offset
+        projected[identifier] = pixel.tolist()
+    if candidates is not None and (missing := sorted(set(candidates) - projected.keys())):
+        raise ParameterError('candidates', 'Use visible IDs with projectable centers in the first image. '
+                             'Bind descriptions as ID: label. Unavailable: ' + ', '.join(missing))
+    return polygon.tolist(), projected
+
+
+def region_members(capture, p):
+    polygon, projected = region_operands(capture, p)
+    return {'ids': sorted(key for key, point in projected.items() if includes_pixel(polygon, point))}
 
 
 def cuboid_overlap(capture, p):

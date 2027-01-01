@@ -791,6 +791,7 @@ class FixedTemplatePrograms(unittest.TestCase):
 
     def test_calibrated_metric_spans(self):
         from capabilities.dataset_authoring.stock_metric_spans import PROGRAMS as span_programs
+        from pipelines.benchmark.execution.source_collection import _preflight_declared_query
 
         image = self.root / 'capture' / 'boards.png'
         image.parent.mkdir(exist_ok=True)
@@ -828,12 +829,20 @@ class FixedTemplatePrograms(unittest.TestCase):
                  'C09-T03': ({'A': 'A', 'B': 'B'}, {'choice_id': 'B'})}
         self.assertEqual(set(cases), set(span_programs))
         for tid, (p, answer) in cases.items():
+            admission = {}
+            _preflight_declared_query({'media': [str(image)], 'provenance': {}}, TEMPLATES[tid],
+                                      self.root, self.receipt, admission=admission)
+            self.assertNotIn('oracle_replayed', admission)
+            examples = admission['source_options']['target_ids']
+            if tid == 'C09-T03':
+                self.assertEqual(examples, ['A', 'B'])
             self.verify(tid, p, answer, media=[str(image)])
         with self.assertRaisesRegex(ValueError, 'strictly reversed'):
             self.verify('C09-T03', {'A': 'A', 'B': 'C'}, {'choice_id': 'A'}, media=[str(image)])
 
     def test_native_visibility_and_container_tasks(self):
         from capabilities.dataset_authoring.stock_visibility_variants import PROGRAMS as visibility_programs
+        from pipelines.benchmark.execution.source_collection import _preflight_declared_query
 
         images = []
         for index in range(2):
@@ -885,6 +894,12 @@ class FixedTemplatePrograms(unittest.TestCase):
             'C68-T03': ({'views': [0, 1], 'container': 'bin'}, {'ids': ['A']}),
         }
         self.assertEqual(set(cases), set(visibility_programs))
+        for tid in ('C63-T01', 'C63-T02'):
+            admission = {}
+            _preflight_declared_query({'media': images, 'provenance': {}}, TEMPLATES[tid],
+                                      self.root, self.receipt, admission=admission)
+            self.assertEqual(admission['source_options']['observer'], {**eye, 'view_index': 0})
+            self.assertEqual(admission['source_options']['target_ids'], ['A', 'B'])
         from capabilities.dataset_authoring.stock_visibility_variants import CONTAINER_PROGRAMS, container_targets
 
         for template_id in CONTAINER_PROGRAMS:
@@ -907,13 +922,24 @@ class FixedTemplatePrograms(unittest.TestCase):
         self.verify('C10-T02', insertion, {'value': True}, media=images)
         self.verify('C10-T02', {**insertion, 'clearance': .6}, {'value': False}, media=images)
     def test_scene_variants_reject_ambiguous_public_evidence(self):
+        from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
         from capabilities.dataset_authoring.fixed_native import Capture
         from capabilities.dataset_authoring.stock_scene_variants import (
             multiview_primitive, projected_intersection, solid_relation, target_history,
         )
+        from pipelines.benchmark.execution.source_collection import _preflight_declared_query
 
         rows, images, _ = self.native_capture()
         capture = Capture({'media': images}, self.root, self.receipt)
+        probe = {'media': images[:2], 'provenance': {}}
+        with self.assertRaises(EvidenceDependencyError) as failure:
+            _preflight_declared_query(probe, TEMPLATES['C69-T02'], self.root, self.receipt)
+        self.assertEqual(failure.exception.dependency['checked_views'], 2)
+        probe['media'].append(images[5])
+        admission = {}
+        _preflight_declared_query(probe, TEMPLATES['C69-T02'], self.root, self.receipt, admission=admission)
+        self.assertEqual(admission['source_options']['image'], 2)
+        self.assertEqual(admission['source_options']['depth_views'], [0])
         with self.assertRaisesRegex(ValueError, 'distinct'):
             multiview_primitive(capture, {'views': [0, 0]})
         with self.assertRaisesRegex(ValueError, 'common interior'):

@@ -1,15 +1,16 @@
 """Project decisions solely from the same receipts that are about to be committed."""
 from collections import Counter
 from datetime import datetime, timezone
-from pathlib import Path
 
 from capabilities.dataset_authoring.item_bindings import verify_binding
 from capabilities.dataset_authoring.quantity import evaluate_allocation
 from capabilities.task_catalog.allocation import counts_for
 from pipelines.benchmark.design.measurement_slots import covered_counts, shard_slots
 from pipelines.benchmark.execution.delivery_contract import streaming_template_ids
+from pipelines.benchmark.execution.measurement_feasibility import requires_source_change
 from pipelines.benchmark.execution.recovery_reference import work_reference
 from pipelines.benchmark.execution.recovery_tasks import awaits_external_input, readiness_tasks
+from storage.operation_outputs import logical_path
 
 
 def recovery_work(tasks, previous, *, certified, validated, packaged):
@@ -46,7 +47,8 @@ def _bound_slots(state, step):
     if receipt.get('state') != 'completed' or not result.get('production_binding') or not state.get('run_path'):
         return {}
     try:
-        run = 'pipeline:' + Path(state['run_path']).as_posix()
+        # Bindings record the published identity, even while files are staged privately.
+        run = 'pipeline:' + logical_path(state['run_path']).as_posix()
         binding = verify_binding(result['dataset'], result['production_binding'], run=run, step=step)
     except (KeyError, OSError, ValueError):
         # Keep the finding's explicit item IDs when the previous binding has expired.
@@ -106,7 +108,7 @@ def transition(plan, state, *, documents=None):
             counts = Counter(result.get('per_template', {}))
             certified += counts.total()
             proof = result.get('measurement_feasibility') or {}
-            readiness.update({key: proof.get(key, 0) for key in ('ready', 'pending', 'rejected')})
+            readiness.update({key: proof.get(key, 0) for key in ('ready', 'pending', 'rejected', 'source_deficits')})
             counts = covered_counts(result, counts)
             tid = step.get('arguments', {}).get('evidence_template')
             if tid in streamed and result.get('collected_observations'):
@@ -118,6 +120,7 @@ def transition(plan, state, *, documents=None):
             current = Counter(result.get('per_template', {}))
             if row.get('state') == 'completed':
                 authored.update(current)
+                readiness['completed_in_authoring'] += len(result.get('completed_measurements', {}))
             elif name in state.get('s4_replay_baselines', {}):
                 from pipelines.benchmark.execution.s4_revisions import retained_counts
 
@@ -160,7 +163,7 @@ def transition(plan, state, *, documents=None):
         if task['operation'] == 'replace_collection_evidence':
             # Older ledgers counted rows which a later replay proved unusable.
             defects = {(dep['template_id'], dep['evidence_row_id']) for dep in task.get('dependencies', ())
-                       if dep.get('kind') in ('native_body_tracks', 'native_container_geometry')
+                       if requires_source_change(dep)
                        and dep.get('template_id') and dep.get('evidence_row_id')}
             accepted.subtract(Counter(tid for tid, row_id in defects))
         if task['operation'] == 'replace_collection_evidence' and 'duplicate_observation' in task['checks']:

@@ -84,13 +84,34 @@ export function modelToolReceipt(tool, args, value) {
   return value;
 }
 
-/** Register Python tool definitions, trusted environments, and session access credentials, binding cancellation and process cleanup to the plugin lifecycle. */
-/** Preserve top-level scalars, step states, and audit snapshot scalars for production projection when receipt text is truncated. */
-function compactReceipt(value) {
+/** Keep the scheduling contract independent of the tool's visible output budget. */
+export function compactReceipt(value) {
   const scalars = object => Object.fromEntries(Object.entries(object || {})
     .filter(([, item]) => item === null || ['string','number','boolean'].includes(typeof item))
     .map(([key, item]) => [key, typeof item === 'string' ? item.slice(0, 700) : item]));
   const receipt = scalars(value);
+  const decision = value?.decision;
+  if (decision?.schema === 'benchforge.decision/v2') {
+    // Retain every executable handle and exact scope, without duplicating the
+    // underlying findings, evidence rows and full repair reports in metadata.
+    const issues = Object.fromEntries(Object.entries(decision.issues || {})
+      .map(([step, row]) => [step, {issue:String(row?.issue || '').slice(0,700)}]));
+    receipt.decision = {...scalars(decision), issues};
+    for (const key of ['remaining','in_flight','ready','measurement_feasibility','recovery_work']) {
+      if (decision[key] != null) receipt.decision[key] = decision[key];
+    }
+    if (Array.isArray(decision.recovery_tasks)) {
+      receipt.decision.recovery_tasks = decision.recovery_tasks.filter(task=>task.sources?.item_quality)
+        .map(({id,step,operation,target_step,sources})=>({
+          id,step,operation,target_step,sources:{item_quality:sources.item_quality},
+        }));
+    }
+    if (Array.isArray(value.repair_actions)) {
+      receipt.repair_actions = value.repair_actions.map(({step,operation,examples})=>({
+        step,operation,examples:Array.isArray(examples) ? examples.slice(0,3).map(scalars) : [],
+      }));
+    }
+  }
   for (const key of ['stage_review','review_revision'])
     if (value?.[key] && typeof value[key] === 'object') receipt[key] = scalars(value[key]);
   if (value?.runner_start && typeof value.runner_start === 'object') {

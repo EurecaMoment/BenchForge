@@ -31,6 +31,8 @@ export const ProductionView = z.object({
     certified:z.number(),authored:z.number(),delivered:z.number(),target:z.number(),
     issues:z.record(z.string(),z.unknown()),quantity_status:z.string(),
     release_status:z.enum(['pending','released']).optional(),remaining:z.record(z.string(),z.number()).optional(),
+    recovery_tasks:z.array(z.object({id:z.string(),step:z.string(),target_step:z.string(),operation:z.string(),
+      sources:z.object({item_quality:z.string().optional()}).optional()})).optional(),
     in_flight:z.array(z.string()).optional(),ready:z.array(z.string()).optional(),spent_attempts:z.number().optional(),
     recovery_work:z.object({revision:z.number().int().positive(),progress:z.array(z.number()),
       tasks:z.array(z.object({id:z.string(),task_id:z.string().optional(),operation:z.string(),step:z.string(),target_step:z.string(),
@@ -52,6 +54,8 @@ const State = z.object({...ProgressState.shape,subagent:z.boolean().optional(),v
     quantity_contract:z.enum(['exact','minimum','best_effort']), target_items:z.number().int().positive().optional()}).optional(),
   completedSeq:z.number().int().optional(),
   recoveryRounds:z.object({key:z.string(),submitted:z.boolean(),count:z.number(),
+    sequence:z.number().optional(),
+    claims:z.record(z.string(),z.object({issued:z.number(),round:z.number(),at:z.number()})).optional(),
     attempts:z.record(z.string(),z.number()).optional(),seen:z.array(z.string()).optional()}).optional(),
   lastResponse:z.object({seq:z.number(),visible:z.boolean()}),
   calls:z.record(z.string(), z.object({name:z.string(), workspace:z.string(), plan:z.string(), scene:z.string(), seq:z.number(), recovery:z.object({key:z.string(),ids:z.array(z.string())}).optional()}))});
@@ -127,11 +131,13 @@ function settleSubmission(state, match, message) {
     attempts[id] = (attempts[id] || 0) + 1;
   }
   const count = Math.min(...work.tasks.map(task => attempts[recoveryAttemptKey(task)] || 0));
-  return {...state, recoveryRounds:{key:match.key, submitted:true, count, attempts, seen:[...seen]}};
+  const claims = {...rounds.claims};
+  for (const id of match.ids) delete claims[id];
+  return {...state, recoveryRounds:{...rounds, submitted:true, count, attempts, seen:[...seen], claims}};
 }
 
 export const productionProjection = {
-  key:PRODUCTION_PROJECTION, stateVersion:38, stateSchema:State,
+  key:PRODUCTION_PROJECTION, stateVersion:39, stateSchema:State,
   /** Initialize an empty production state from the session header, setting up tool tracking, notification, and stage progress fields. */
   init:header => ({subagent:header.origin==='subagent',calls:{},planReview:null,progressNotice:null,errorTool:'',errorCallSeq:0,retainedProgress:{},trajectoryCheckpoints:{},notices:[],interruption:'',interruptionSeq:0,lastResponse:{seq:-1,visible:false},view:{revision:0,active:false,running:false,turn:0,workflowTurn:0,startedAt:0,lastTextAt:0,lastTextSeq:-1,
     lastEventAt:0,lastTool:'',tools:0,shells:0,models:[],workspace:header.cwd || '',plan:'',run:'',state:'idle',stage:'',
@@ -200,7 +206,20 @@ export const productionProjection = {
         const work = view.decision?.recovery_work;
         if (work && Array.isArray(parts) && key === recoveryKey(parts[1], view, work)) {
           const previous = state.recoveryRounds?.key === key ? state.recoveryRounds : null;
+          // Only a consumed host handoff leases a scope to this parent. An
+          // accepted matching submission settles it in settleSubmission.
+          const claims = {...previous?.claims};
+          for (const entry of keys) {
+            if (!entry.startsWith('["benchforge/recovery-handoff",')) continue;
+            const claim = parse(entry);
+            if (claim?.[1] !== key || !work.tasks.some(task=>recoveryAttemptKey(task)===claim[2])) continue;
+            const [, , id, round] = claim;
+            const issued = claims[id]?.round === round ? claims[id].issued + 1 : 1;
+            claims[id] = {issued,round,at:event.time};
+          }
+          const sequence = Number(notice.match(/:recovery:(\d+)$/)?.[1] || 0);
           state = {...state, recoveryRounds:{key, submitted:false, count:previous?.count || 0,
+            claims, sequence:Math.max(previous?.sequence || 0,sequence),
             attempts:previous?.attempts || {}, seen:[]}};
         }
       }

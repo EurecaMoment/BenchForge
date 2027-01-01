@@ -12,6 +12,31 @@ from capabilities.dataset_authoring.answer_contracts import (
 )
 
 
+# Only aliases within one scale are equivalent. Never rescale the prediction
+# or the frozen tolerance, including when the frame also states the unit.
+_LENGTH_UNITS = {
+    'm': 'm', 'meter': 'm', 'meters': 'm', 'metre': 'm', 'metres': 'm', historic.meter: 'm',
+    'cm': 'cm', 'centimeter': 'cm', 'centimeters': 'cm',
+    'centimetre': 'cm', 'centimetres': 'cm', historic.centimeter: 'cm',
+    'mm': 'mm', 'millimeter': 'mm', 'millimeters': 'mm',
+    'millimetre': 'mm', 'millimetres': 'mm', historic.millimeter: 'mm',
+    'km': 'km', 'kilometer': 'km', 'kilometers': 'km',
+    'kilometre': 'km', 'kilometres': 'km', historic.kilometer: 'km', historic.kilometer_alt: 'km',
+}
+
+
+def _coordinate_contract(answer):
+    unit = _LENGTH_UNITS.get(answer['unit'], answer['unit'])
+    contract = {'unit': unit}
+    if 'frame' in answer:
+        frame = answer['frame']
+        axes, _, suffix = frame.rpartition(' ')
+        if axes and _LENGTH_UNITS.get(suffix) == unit:
+            frame = axes
+        contract['frame'] = frame
+    return contract
+
+
 # Calculate the Intersection over Union (IoU) of two 2D detection boxes, returning zero if the union area is empty.
 def iou(a: Sequence[float], b: Sequence[float]) -> float:
     intersection = max(0, min(a[2], b[2])-max(a[0], b[0]))*max(0, min(a[3], b[3])-max(a[1], b[1]))
@@ -380,6 +405,15 @@ def _score_benchmark(gold, prediction, template, *, revision):
             success = prediction['cost'] == optimal.get('cost')
         return {'success': success, 'metric': scorer}
 
+    if scorer in {'vector_tolerance', 'numeric_tolerance'}:
+        expected = _coordinate_contract(truth)
+        actual = _coordinate_contract(prediction)
+        mismatched = [key for key in expected if actual.get(key) != expected[key]]
+        if mismatched:
+            return {'success': False, 'metric': scorer, 'format_error': True,
+                    'format_error_fields': mismatched,
+                    'format_error_detail': 'Check the declared answer ' + ' and '.join(mismatched)}
+
     if scorer in {'angle_tolerance', 'vector_tolerance'}:
         tolerance = (gold.get('tolerance') or {}).get('absolute', .02)
         if type(tolerance) not in (int, float) or not math.isfinite(tolerance) or tolerance < 0:
@@ -393,8 +427,6 @@ def _score_benchmark(gold, prediction, template, *, revision):
                     raise ValueError('Relative angle tolerance must be finite and nonnegative')
                 tolerance = max(tolerance, relative * abs(truth['degrees']))
         else:
-            if any(prediction[key] != truth[key] for key in ('unit', 'frame')):
-                return {'success': False, 'metric': scorer, 'format_error': True}
             error = math.dist(prediction['vector'], truth['vector'])
         return {'success': error <= tolerance, 'metric': scorer,
                 'absolute_error': error if math.isfinite(error) else str(error)}
@@ -409,23 +441,6 @@ def _score_benchmark(gold, prediction, template, *, revision):
         return {'success': prediction == truth, 'metric': scorer}
 
     if scorer == 'numeric_tolerance':
-        # A spelled-out length unit represents the same measurement scale as
-        # its SI symbol. Different scales still require the declared unit.
-        unit_aliases = {
-            'm': 'm', 'meter': 'm', 'meters': 'm', 'metre': 'm', 'metres': 'm', historic.meter: 'm',
-            'cm': 'cm', 'centimeter': 'cm', 'centimeters': 'cm',
-            'centimetre': 'cm', 'centimetres': 'cm', historic.centimeter: 'cm',
-            'mm': 'mm', 'millimeter': 'mm', 'millimeters': 'mm',
-            'millimetre': 'mm', 'millimetres': 'mm', historic.millimeter: 'mm',
-            'km': 'km', 'kilometer': 'km', 'kilometers': 'km',
-            'kilometre': 'km', 'kilometres': 'km', historic.kilometer: 'km', historic.kilometer_alt: 'km',
-        }
-        expected_unit, predicted_unit = truth['unit'], prediction['unit']
-        expected_scale = unit_aliases.get(expected_unit)
-        same_scale = expected_scale is not None and expected_scale == unit_aliases.get(predicted_unit)
-        if expected_unit != predicted_unit and not same_scale:
-            return {'success': False, 'metric': scorer, 'format_error': True,
-                    'format_error_detail': 'unit does not match the declared answer unit'}
         tolerance = gold.get('tolerance')
         if not isinstance(tolerance, dict):
             raise ValueError(f"Numeric template {template['id']} has no frozen tolerance object")

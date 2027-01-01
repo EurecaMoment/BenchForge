@@ -2,8 +2,12 @@
 import json
 import math
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from capabilities.data_acquisition.measurements.public_measurements import (
+    backproject_center, pixel_center_offset,
+)
 from capabilities.dataset_authoring.assessment_input_contracts import (
     _role_terms, contract_for_template, input_role, raw_references, validate_reference_payload,
 )
@@ -11,6 +15,67 @@ from capabilities.dataset_authoring.native_axis import longest_span_inputs, size
 from capabilities.dataset_authoring.question_writing import validate_spec
 from capabilities.task_catalog.execution_support import execution_template_id
 from storage.artifacts import write
+
+
+REGION_TABLE = 'Polygon and candidate centers in first-image pixels [column, row] by ID: '
+CENTER_TABLE = 'Marker data [column, row, du_px, dv_px, dz_m]: '
+CENTER_RULE = ('For each marker, read the surface depth in metres at its zero-based column and row. '
+               'Add dz_m to obtain the axial depth of the geometric center. '
+               'Add the calibration pixel-center offset and [du_px, dv_px] to [column, row] '
+               'before backprojecting this center with K.')
+
+
+def _with_table(spec, prefix, values):
+    context = [line for line in spec.get('context', ()) if not line.startswith(prefix)]
+    line = prefix + json.dumps(values, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    return {**spec, 'context': [*context, line]}
+
+
+def publish_region(capture, parameters, spec):
+    """Show the exact operands of polygon membership without exposing the membership result."""
+    from capabilities.dataset_authoring.fixed_geometry import region_operands
+    from capabilities.dataset_authoring.measurement_roles import public_candidate_id
+
+    polygon, projected = region_operands(capture, parameters)
+    if not projected:
+        raise ValueError('Choose a view with visible candidates whose centers project in front of the camera.')
+    options = spec.get('options') or sorted(projected)
+    identifiers = [public_candidate_id(line) for line in options]
+    if len(identifiers) != len(projected) or set(identifiers) != projected.keys():
+        raise ValueError('List the complete projected candidate set as ID: label. '
+                         'Declare parameters.candidates to measure a subset.')
+    return _with_table({**spec, 'options': options}, REGION_TABLE,
+                       {'polygon': polygon, 'centers': {key: projected[key] for key in identifiers}})
+
+
+def publish_centers(capture, index, labels, projections, spec):
+    """Specify a correction to the public surface sample, never the world center or final answer."""
+    from capabilities.dataset_authoring.fixed_native import center, optical_rotation, transform
+
+    camera = capture.view(index)['camera']
+    offset = pixel_center_offset(camera)
+    origin = transform(camera)[3, :3]
+    rotation = optical_rotation(camera)
+    entities = capture.entities()
+    values = {}
+    for row in projections:
+        key = row['object_id']
+        x, y = row['pixel']['column'], row['pixel']['row']
+        native = row['center_observation']
+        surface = row['surface_observation']
+        # Use precisely the float32 sample written to the public TIFF.
+        depth = float(np.float32(surface['axial_depth_m']))
+        du, dv = np.asarray(native['pixel_uv']) - surface['pixel_uv']
+        dz = native['axial_depth_m'] - depth
+        values[labels[key]] = [x, y, du, dv, dz]
+        observation = {'pixel_uv': [x, y] + offset + [du, dv], 'axial_depth_m': depth + dz,
+                       'source': 'projected_native_aabb_center'}
+        point = backproject_center(observation, camera, reference=False)
+        if not np.allclose(rotation @ point + origin, center(entities, key), rtol=0, atol=1e-6):
+            raise ValueError('The public depth correction cannot reproduce the measured center. '
+                             'Use another calibrated view of the same objects.')
+    spec = _with_table(spec, CENTER_TABLE, values)
+    return {**spec, 'conditions': list(dict.fromkeys([*spec['conditions'], CENTER_RULE]))}
 
 
 def _local_extent_grid(spans_m):

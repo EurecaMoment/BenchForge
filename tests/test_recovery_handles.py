@@ -174,7 +174,7 @@ def test_preflight_scopes_batch_submissions_by_item_and_role(tmp_path, monkeypat
     assert task['scope']['items'] == ['B']
 
 
-def test_control_recovery_uses_only_the_verified_item_slot(tmp_path):
+def control_recovery(tmp_path, dataset):
     from capabilities.dataset_authoring.item_bindings import record_binding
 
     plan, state = production(tmp_path)
@@ -185,16 +185,22 @@ def test_control_recovery_uses_only_the_verified_item_slot(tmp_path):
         {'id': 'draft', 'uses': 'templates.produce', 'arguments': {'selections': '$inputs.selections'}},
         {'id': 'publish', 'uses': 'data.package', 'arguments': {'dataset': '$draft.dataset'}}])
     for name in ('questions.jsonl', 'authority.jsonl'):
-        (tmp_path / name).write_text(''.join(json.dumps({'item_id': key, 'source': 'truth'}) + '\n' for key in 'AB'))
+        (dataset / name).write_text(''.join(json.dumps({'item_id': key, 'source': 'truth'}) + '\n' for key in 'AB'))
     for name in ('truth', 'protocols.json', 'quality_report.json', 'sft.jsonl'):
-        (tmp_path / name).write_text('{}')
+        (dataset / name).write_text('{}')
     scope = {'run': 'pipeline:' + Path(state['run_path']).as_posix(), 'step': 'draft',
              'slots': {'goal:1': {'template_id': tid, 'item_id': 'A'}, 'goal:2': {'template_id': tid, 'item_id': 'B'}}}
-    binding = record_binding(tmp_path, scope, {})
+    binding = record_binding(dataset, scope, {})
     state['steps'].update(collect={'state': 'completed'}, draft={'state': 'completed', 'result': {
-        'dataset': str(tmp_path), 'production_binding': binding}}, publish={'state': 'needs_input', 'result': {
+        'dataset': str(dataset), 'production_binding': binding}}, publish={'state': 'needs_input', 'result': {
             'state': 'needs_input', 'quality_findings': [{'item_id': 'B', 'check': 'template_controls',
                 'verified_roles': ['changed'], 'required': ['invariant']}]}})
+    return plan, state
+
+
+def test_control_recovery_uses_only_the_verified_item_slot(tmp_path):
+    plan, state = control_recovery(tmp_path, tmp_path)
+    tid = 'C15-T01'
     task, = transition(plan, state)['decision']['recovery_work']['tasks']
     assert task['scope']['measurement_slots'] == {tid: ['goal:2']}
     assert task['scope']['required_controls'] == {'B': ['invariant']}
@@ -203,6 +209,60 @@ def test_control_recovery_uses_only_the_verified_item_slot(tmp_path):
     assert stale['scope']['items'] == ['B']
     assert 'measurement_slots' not in stale['scope']
     assert stale['task_id'] != task['task_id']
+
+
+def test_scoped_status_and_locked_execution_share_the_verified_binding(monkeypatch, request):
+    from tempfile import TemporaryDirectory
+
+    from database.access import AccessScope
+    from pipelines.benchmark.execution import documents
+    from service_access.access_scope import TrustedAccess, access_context
+    from storage.operation_outputs import logical_value, persistent_run_view
+
+    directory = TemporaryDirectory()
+    request.addfinalizer(directory.cleanup)
+    tmp_path = Path(directory.name).resolve()
+    workspace = tmp_path / 'workspace'
+    run = workspace / 'run'
+    run.mkdir(parents=True)
+    config = {'artifacts': str(tmp_path / 'artifacts')}
+    access = TrustedAccess(AccessScope('host', 'session', 'workspace', 'owner', 1, 1), str(workspace))
+    monkeypatch.setattr(documents, 'engine_for', lambda: None)
+    with access_context(access):
+        with persistent_run_view(run, config) as private:
+            assert not private.exists()
+            private.mkdir(parents=True)
+            plan, state = control_recovery(workspace, private)
+            transition(plan, state)
+            saved = logical_value({'plan.json': plan, 'state.json': state})
+        task, = saved['state.json']['decision']['recovery_work']['tasks']
+        assert task['scope']['measurement_slots'] == {'C15-T01': ['goal:2']}
+        handle = {'state_rev': state['state_rev'], 'task_id': task['task_id'],
+                   'value': {'B': {'invariant': {'item_id': 'A'}}}}
+
+        def read_document(engine, scope, key, name):
+            assert scope == access.scope and key == documents.run_document_key(run)
+            return {'document': saved[name], 'revision': 1}
+
+        monkeypatch.setattr(documents, 'read_document', read_document)
+        (run / 'truth').write_text('untrusted projection')
+        status = runner.status({'run': str(run)}, config=config)
+        assert status['decision']['recovery_work'] == saved['state.json']['decision']['recovery_work']
+        assert '.benchforge-private' not in json.dumps(status)
+        assert not (run / 'state.json').exists()
+        with persistent_run_view(run, config) as private:
+            docs = documents.RunDocuments(private, project=False)
+            loaded = docs.load('state.json')
+            assert loaded['run_path'] == str(private)
+            assert resolve_recovery(plan, loaded, handle, documents=docs) == {
+                'question_quality_controls': handle['value']}
+            (private / 'truth').write_text('changed')
+            with pytest.raises(ValueError, match='Unknown or ambiguous'):
+                resolve_recovery(plan, loaded, handle, documents=docs)
+        stale, = runner.status({'run': str(run)}, config=config)['decision']['recovery_work']['tasks']
+        assert 'measurement_slots' not in stale['scope']
+        with pytest.raises(PermissionError, match='outside'):
+            runner.status({'run': str(tmp_path)}, config=config)
 
 
 def test_automatic_replay_uses_frozen_target_and_rejects_ambiguous_tasks(tmp_path, monkeypatch):

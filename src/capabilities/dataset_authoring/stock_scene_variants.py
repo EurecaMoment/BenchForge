@@ -85,6 +85,58 @@ def projection_tiles(capture, index, boxes):
         yield inside
 
 
+def _distinct_angle(main_camera, side):
+    return abs(main_camera[2, :3] @ transform(side['camera'])[2, :3]) < 1 - 1e-6
+
+
+def intersection_views(capture, targets):
+    """Prove impossibility only after exhausting the actual view and target combinations."""
+    from itertools import combinations
+
+    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+    from capabilities.dataset_authoring.native_primitives import visible
+
+    tested = set()
+    for side in range(len(capture.media)):
+        try:
+            view = capture.view(side)
+            shared = [key for key in targets if visible(view, key)]
+        except (ValueError, TypeError, IndexError, KeyError):
+            continue
+        if len(shared) < 2:
+            continue
+        for main in range(len(capture.media)):
+            if main == side:
+                continue
+            try:
+                if not _distinct_angle(transform(capture.view(main)['camera']), view):
+                    continue
+            except (ValueError, TypeError, IndexError, KeyError):
+                continue
+            for first, second in combinations(shared, 2):
+                # Side visibility and angle are already proved. The remaining
+                # ray test depends only on the main view and the two boxes.
+                key = main, first, second
+                if key in tested:
+                    continue
+                if len(tested) >= 8:
+                    # Stop the pilot before a quadratic ray scan. A partial
+                    # search cannot be used as proof of an impossible source.
+                    return {'image': main, 'depth_views': [side], 'side_targets': shared[:8],
+                            'requires_projection_check': True}
+                tested.add(key)
+                example = {'image': main, 'depth_views': [side], 'A': first, 'B': second}
+                try:
+                    projected_intersection(capture, example)
+                except (ValueError, TypeError, IndexError, KeyError):
+                    continue
+                return example
+    raise EvidenceDependencyError(
+        'Bind two solid boxes with a common interior projection pixel, no boundary-only contact '
+        'and a distinct side view showing both boxes.',
+        'public_view_binding', required=2, checked_views=len(capture.media))
+
+
 def projected_intersection(capture, parameters):
     from capabilities.dataset_authoring.native_primitives import visible
 
@@ -97,7 +149,7 @@ def projected_intersection(capture, parameters):
         raise ValueError('Main image must contain a common interior projection pixel')
     main_camera = transform(capture.view(main)['camera'])
     supporting = [capture.view(index) for index in sides]
-    if not any(abs(main_camera[2, :3] @ transform(view['camera'])[2, :3]) < 1 - 1e-6
+    if not any(_distinct_angle(main_camera, view)
                and all(visible(view, parameters[key]) for key in ('A', 'B')) for view in supporting):
         raise ValueError('Supply a distinct side view showing both boxes')
     if overlap == 0:

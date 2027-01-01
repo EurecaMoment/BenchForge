@@ -144,6 +144,38 @@ class AnswerScoringContracts(TestCase):
             with self.subTest(value=value):
                 self.assertEqual(score(gold, {'value': value, 'unit': 'm'}, template)['success'], expected)
 
+    def test_vector_scales_axes_and_blind_recovery_are_independent(self):
+        from capabilities.evaluation.benchmark.delivery_quality import (
+            QualityWorkRequired, check_blind_response, control_preserves,
+        )
+
+        template = self.templates['vector3']
+        truth = {'vector': [1, 2, 3], 'unit': 'm', 'frame': 'world XYZ'}
+        gold = {'answer': truth, 'tolerance': {'absolute': .02}}
+        proof = {'result': {'status': 'answerable', 'answer': truth}}
+        for unit, frame in [('meters', 'world XYZ'), ('m', 'world XYZ meters'), ('metre', 'world XYZ')]:
+            answer = {**truth, 'vector': [1.0005, 2, 3], 'unit': unit, 'frame': frame}
+            self.assertTrue(score(gold, answer, template)['success'])
+            proof['result']['answer'] = answer
+            check_blind_response(gold, proof, template)
+        for value, fields in [({'frame': 'world XZY'}, ['frame']), ({'unit': 'cm'}, ['unit']),
+                              ({'frame': 'world XYZ mm'}, ['frame']),
+                              ({'unit': 'km', 'frame': 'camera XYZ'}, ['unit', 'frame'])]:
+            answer = {**truth, **value}
+            self.assertEqual(score(gold, answer, template)['format_error_fields'], fields)
+            with self.assertRaisesRegex(ValueError, 'measurement format'):
+                control_preserves(gold, template, {'oracle': answer}, None)
+            proof['result']['answer'] = answer
+            for attempt, check in [(1, 'independent_review'), (3, 'answer_instructions')]:
+                with self.assertRaises(QualityWorkRequired) as failure:
+                    check_blind_response(gold, {**proof, 'attempt': attempt}, template)
+                self.assertEqual(failure.exception.check, check)
+                self.assertEqual(failure.exception.format_fields, fields)
+        proof['result']['answer'] = {**truth, 'unit': 'meters', 'vector': [1.021, 2, 3]}
+        with self.assertRaises(QualityWorkRequired) as failure:
+            check_blind_response(gold, proof, template)
+        self.assertEqual(failure.exception.check, 'blind_answer_disagreement')
+
     def test_route_without_reported_cost_must_still_be_shortest(self):
         template = next(row for row in catalog_definitions() if row['id'] == 'C71-T01')
         gold = {'answer': {'path': [[0, 0], [0, 1], [1, 1]], 'cost': 2},

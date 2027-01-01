@@ -11,7 +11,7 @@ from capabilities.dataset_authoring.evidence_dependency import EvidenceDependenc
 from capabilities.task_catalog.benchmark import all_templates, catalog_definitions
 from capabilities.task_catalog.template_admission import planned_template_scope
 from pipelines.benchmark.execution.measurement_feasibility import (
-    evidence_id, measurement_feasibility, measurement_requirements,
+    completed_obligations, evidence_id, measurement_feasibility, measurement_requirements, requires_source_change,
 )
 from pipelines.benchmark.execution.production_stages import _pilot_rows, validate_question_collection
 from pipelines.benchmark.execution.recovery_tasks import readiness_tasks, step_tasks
@@ -32,9 +32,31 @@ def test_every_registered_measurement_has_a_probe_and_unknown_truth_stays_pendin
         assert contract['minimum_views'] >= 1
         pending = measurement_feasibility({'template_id': template['id']}, contract, replayed=False)
         assert pending['status'] == 'pending'
+        assert pending['next'] == 'author_on_source'
         assert 'verify_oracle' in pending['pending']
         assert pending['missing_parameters'] == contract['parameters']
         assert pending['missing_roles'] == contract.get('public_inputs', {}).get('required_roles', [])
+
+
+def test_source_deficits_require_a_failed_domain_check_and_not_a_single_bad_query():
+    assert not requires_source_change({'kind': 'public_view_binding', 'index': 8, 'available': 2})
+    assert not requires_source_change({'kind': 'native_entity_geometry', 'entity_id': 'wrong'})
+    assert not requires_source_change({'kind': 'shared_visible_landmark', 'target_candidates': 1})
+    assert requires_source_change({'kind': 'shared_visible_landmark', 'checked_views': 3})
+    assert requires_source_change({'kind': 'native_entity_geometry', 'required': 2, 'available': 1})
+    assert requires_source_change({'kind': 'native_scene_geometry'})
+
+
+def test_pending_obligations_close_only_for_an_exactly_bound_item():
+    link = {'template_id': 'custom', 'evidence_row_id': 'bound', 'evidence_id': 'source-a'}
+    proof = {'measurement_feasibility': {'rows': [
+        {**link, 'status': 'pending', 'pending': ['bind_parameters', 'verify_oracle']},
+        {**link, 'status': 'pending', 'pending': ['verify_oracle'], 'evidence_row_id': 'spare'},
+    ]}}
+    slots = {'g:1': {**link, 'item_id': 'final'},
+             'g:2': {**link, 'item_id': 'revised', 'evidence_id': 'source-b'}}
+    assert completed_obligations(slots, proof) == {
+        'g:1': {'item_id': 'final', 'actions': ['bind_parameters', 'verify_oracle']}}
 
 
 def test_custom_baseline_uses_its_program_even_if_anchor_has_no_public_input_policy(tmp_path):

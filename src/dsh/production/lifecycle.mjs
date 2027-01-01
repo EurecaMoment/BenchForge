@@ -181,7 +181,8 @@ const productionNotices=new Set(['benchforge/production-resume','benchforge/prod
 /** Create a production task lifecycle controller to coordinate review, stop/resume, notification deduplication, and host unloading per session. */
 export function createProductionLifecycle({projection,table,agents,readReview,advanceReview=readReview,createMessage,restoreAgent=async()=>undefined,reconcileCaptures=async()=>{},hasPendingWait=()=>false,reconcileRetained=async()=>{},waitingForCapture=()=>false,waitingForScenes=()=>false,waitingForPreparation=()=>false,captureBudget=()=>null,now=Date.now,
   schedule=(fn,delay)=>setTimeout(fn,delay),unschedule=clearTimeout,onError=()=>{},canDrive=()=>true,canDriveId=()=>true,
-  onRecoveryQuiet=()=>{},onRecoveryExhausted=()=>{},onRecoveryUnclaimed=()=>{},maxStopRecoveries=2,maxStopsWithoutProgress=8}) {
+  onRecoveryQuiet=()=>{},onRecoveryExhausted=()=>{},onRecoveryUnclaimed=()=>{},canReassign=()=>false,
+  maxStopRecoveries=2,maxStopsWithoutProgress=8}) {
   const timers=new Map(), recoveryTimers=new Map(), queues=new Map(), reminders=new Map(), checks=new Map();
   const retryTimers = new Map();
   const quietTimers = new Map();
@@ -639,6 +640,13 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       const alternatives=work.actions.filter(action=>action.operation!=='validate_revised_plan');
       const action=alternatives.find(row=>!state.notices.includes(key+':'+row.operation));
       if (!action) return;
+      const choices=alternatives.filter(row=>row.operation===action.operation).map(row=>row.arguments);
+      const instruction = action.operation==='inspect_program_contract'
+        ? 'If template choice is open, check whether an admitted program or a new reviewed program can measure '+
+          'the same property from the available evidence. Keep the requested physical predicate and reference frame. '+
+          'Program args are single-key JSON objects such as {"role":"camera"} or {"step":"size"}. '+
+          'A design needs admission before use. '
+        : 'Choose a compatible source or a measurement-equivalent discretionary template. ';
       const attempt=key+':'+action.operation;
       if (pendingNotice(agent,attempt) || reminders.get(agent.id)?.evidence===attempt) return;
       reminders.set(agent.id,{...reminders.get(agent.id),evidence:attempt});
@@ -646,8 +654,9 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
         'S1 supply check failed. '+view.error+' Keep target_items='+work.target_items+
         ' and the requested measurement, quality and scene permissions. '+
         (work.allow_new_scenes ? 'Use the authorized scene budget only. ' : 'Use only the saved revisions. ')+
-        'Inspect '+action.tool+' '+JSON.stringify(action.arguments)+
-        '. Choose a compatible source or a measurement-equivalent discretionary template. '+
+        'Inspect '+action.tool+' '+JSON.stringify(action.arguments)+'. '+
+        (choices.length>1 ? 'Other approved inputs for this tool: '+JSON.stringify(choices.slice(1))+'. ' : '')+
+        instruction+
         'Revise the saved draft and validate with benchforge_pipeline_plan before submission. '+
         'Use the same plan if validated. Do not repeat an unchanged rejected route. '+
         'If all authorized routes are exhausted, report the unmet evidence and stop.'));
@@ -675,7 +684,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       `${agent.id}:${turn}:${progress || 0}:${view.state}:${view.stage}:${view.plan}:${view.run}:${view.completed}:${review?.review_id||0}:${review?.state||''}:${state.captureRun||''}:${pendingRuns}:${view.repairProgress||''}:${view.trajectoryProgress||0}${retainedProgress ? ':'+retainedProgress : ''}`;
     const last=reminders.get(agent.id);
     if(last?.stop===key && last.response===state.lastResponse?.seq)return;
-    const attempts = recoveryAttempts(state.notices, key, last, {includeToolCounts: true});
+    const attempts = Math.max(recoveryAttempts(state.notices, key, last, {includeToolCounts: true}),
+      state.recoveryRounds?.key===key ? state.recoveryRounds.sequence || 0 : 0);
     if (attempts && pendingNotice(agent, key + ':recovery:' + attempts)) return;
     const {submitted, outstanding, quiet, exhausted} =
       recoveryBudget(view, work, state.recoveryRounds, key, attempts, reportOnly);
@@ -760,8 +770,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       const state=projection.stateOf(agent.session);
       const current=state.view;
       const remaining=actionableRecovery(current);
-      if (!remaining || recoveryKey(agent.id,current,remaining)!==key ||
-          waitingForScenes(agent,current) || waitingForPreparation(agent,current)) return;
+      if (!remaining || waitingForWork(agent,current)) return;
+      if (recoveryKey(agent.id,current,remaining)!==key) return resumeRecovery(agent);
       const {submitted:count,outstanding}=recoveryPriority(current,remaining,state.recoveryRounds,key);
       if (count!==submitted) return resumeRecovery(agent);
       if (pendingNotice(agent,next) || state.notices.includes(next)) return;
@@ -769,7 +779,32 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       // A sibling can finish or the worker list can be reordered mid-round.
       // Persist the handoff by task identity, not its position in the queue.
       const handoffKey = task => JSON.stringify(['benchforge/recovery-handoff', key, recoveryAttemptKey(task), submitted]);
-      const task = outstanding.tasks.find(candidate=>!state.notices.includes(handoffKey(candidate)));
+      const claims = state.recoveryRounds?.key===key ? state.recoveryRounds.claims : null;
+      const claimFor = task => {
+        const claim = claims?.[recoveryAttemptKey(task)];
+        return claim?.round === submitted ? claim : null;
+      };
+      let task = outstanding.tasks.find(candidate=>!claimFor(candidate) && !state.notices.includes(handoffKey(candidate)));
+      if (!task && canReassign(agent)) {
+        // Reclaim only an expired idle handoff. A live worker, active capture,
+        // inbox message or newer committed scope wins over this timer.
+        const due = outstanding.tasks.filter(candidate=>claimFor(candidate))
+          .sort((a,b)=>claimFor(a).at-claimFor(b).at);
+        const eligible = due.find(candidate=>claimFor(candidate).issued < maxStopRecoveries);
+        const oldest = eligible ?? due.at(-1);
+        const remainingMs = oldest && claimFor(oldest).at + 90000 - now();
+        if (remainingMs > 0) {
+          quietTimers.set(agent.id,entry);
+          entry.timer=schedule(()=>{
+            if (quietTimers.get(agent.id)!==entry) return;
+            quietTimers.delete(agent.id);
+            resumeRecovery(agent);
+          },remainingMs);
+          entry.timer?.unref?.();
+          return;
+        }
+        task = eligible;
+      }
       if (!task) {
         reminders.set(agent.id,{...last,reported:next});
         onError(new ProductionIncompleteError('No matching recovery submission for '+current.run+
@@ -778,10 +813,15 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
         return;
       }
       reminders.set(agent.id,{...last,stop:key,attempts:attempts+1});
+      const lease = claimFor(task);
+      const handoff = lease
+        ? JSON.stringify(['benchforge/recovery-handoff',key,recoveryAttemptKey(task),submitted,lease.issued+1])
+        : handoffKey(task);
       agent.followup(notice('benchforge/production-continue',next,
-        'The queue has been reconciled. Prioritize this outstanding task and reuse any received drafts. '+
+        (lease ? 'The previous handoff ended without a committed submission. Check the current run and reuse any saved work. ' :
+          'The queue has been reconciled. Prioritize this outstanding task and reuse any received drafts. ')+
         recoveryInstruction({...remaining,tasks:[task]},current,submitted),
-        {receiptVersion:receiptVersion(current), noticeKeys:[handoffKey(task)]}));
+        {receiptVersion:receiptVersion(current), noticeKeys:[handoff]}));
     },15000);
     entry.timer?.unref?.();
   }
@@ -818,7 +858,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const key=work ? recoveryKey(agent.id,view,work) :
       JSON.stringify(['benchforge/scene-wait-ended',agent.id,view.plan,view.run,receiptProgressSeq || 0,view.sceneProgress?.accepted || 0]);
     const last=reminders.get(agent.id);
-    const attempts = recoveryAttempts(notices, key, last);
+    const attempts = Math.max(recoveryAttempts(notices, key, last),
+      recoveryRounds?.key===key ? recoveryRounds.sequence || 0 : 0);
     const {submitted, outstanding, quiet, exhausted} = recoveryBudget(view, work, recoveryRounds, key, attempts);
     if (quiet) return reconcileQuiet(agent, view, key, attempts, submitted);
     if (exhausted) {

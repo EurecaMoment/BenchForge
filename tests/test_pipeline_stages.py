@@ -281,7 +281,8 @@ class PipelineStageTests(unittest.TestCase):
         defect = delivery_quality.QualityWorkRequired('answer_instructions', [], 'Specify the public unit.')
         with patch.object(delivery_quality, 'check_item', side_effect=defect):
             pending = self.advance()
-        self.assertEqual(pending['steps']['package']['result']['issues_by_check'], {'answer_instructions': 1})
+        self.assertEqual(pending['steps']['package']['result']['issues_by_check'],
+                         {'answer_instructions': 1, 'template_controls': 1})
         original = pending['steps']['questions']['result']
         repairs = {'item_repairs': {'questions': {'item_00000000': {'response': 'Return the elapsed time in seconds.'}}}}
         with preaudited_sample():

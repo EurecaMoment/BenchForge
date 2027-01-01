@@ -77,6 +77,8 @@ def planning_work(plan, sources, *, supply=None, scene_supply=None):
         actions.append(_action('find_equivalent_measurement', 'pipeline_catalog',
                                section='template_inventory', executable_only=True,
                                **({'task_ids': task_ids} if task_ids else {})))
+        if task_ids:
+            actions.append(_action('inspect_program_contract', 'template_review', action='guide'))
     if scene_supply and scene_supply.get('issues'):
         actions.append(_action('reconcile_selected_revisions', 'pipeline_catalog', section='plan_template'))
     paths = {k: v for k, v in sources.items() if k in ('request_path', 'assessment_path') and v}

@@ -4,13 +4,61 @@ from hashlib import blake2b
 import json
 from pathlib import Path
 
-from capabilities.dataset_authoring.evidence_dependency import PublicInputGap
+from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, PublicInputGap
 from capabilities.dataset_authoring.evidence_contract import observation_source_keys
 from capabilities.dataset_authoring.observation_inputs import references
 from capabilities.task_catalog.execution_support import (
     NATIVE_QUESTION_TEMPLATES, execution_template_id, template_program_binding,
 )
 from pipelines.benchmark.design.evidence_work import evidence_requirements
+
+
+def probe_measurement_source(record, template, base, receipt, admission):
+    """Probe only necessary source facts. Examples never select a final query or certify its answer."""
+    from capabilities.dataset_authoring.fixed_geometry import PROGRAMS
+    from capabilities.dataset_authoring.fixed_native import Capture
+    from capabilities.dataset_authoring.measurement_roles import solid_box_targets
+    from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_view_targets
+    from capabilities.dataset_authoring.stock_object_views import match_objects, matching_view_pair
+    from capabilities.dataset_authoring.stock_scene_variants import intersection_views, projected_intersection
+    from capabilities.dataset_authoring.stock_visibility_variants import eye_camera, eye_visibility
+    from capabilities.task_catalog.measurement_roles import measurement_roles
+
+    if not receipt.get('source_directory') or 'operator_program' in template:
+        return set()
+    program = execution_template_id(template)
+    solver = PROGRAMS.get(program)
+    minimum = measurement_roles(template).get('solid_boxes')
+    if not minimum and program not in SPAN_SOURCE_DOMAINS and solver is not match_objects:
+        return set()
+    capture = Capture(record, base, receipt)
+    options = {}
+    if minimum:
+        available = solid_box_targets(capture, minimum, record.get('parameters') or {})
+        options['target_ids'] = available[:8]
+        if admission is not None:
+            admission['eligible_target_ids'] = available
+    if program in SPAN_SOURCE_DOMAINS:
+        options['target_ids'] = span_view_targets(capture, program)
+    elif solver is match_objects and capture.media:
+        options.update(matching_view_pair(capture))
+    elif solver is projected_intersection and capture.media and minimum:
+        options.update(intersection_views(capture, available))
+    elif solver is eye_visibility and capture.media:
+        for index in range(len(capture.media)):
+            try:
+                camera = eye_camera(capture, index)
+            except (ValueError, TypeError, IndexError, KeyError):
+                continue
+            options['observer'] = {'view_index': index, **camera}
+            break
+        else:
+            raise EvidenceDependencyError(
+                'Bind a calibrated image with the accepted eye camera pose and unskewed intrinsics.',
+                'public_view_binding', checked_views=len(capture.media))
+    if admission is not None:
+        admission['source_options'] = options
+    return capture.dependencies
 
 
 def measurement_requirements(template, annotations):
@@ -59,7 +107,7 @@ def _missing_roles(record, required):
     return sorted(required - {reference.get('role') for reference in projected})
 
 
-def measurement_feasibility(record, requirements, *, replayed, query_revision=None):
+def measurement_feasibility(record, requirements, *, replayed, query_revision=None, options=None):
     """Pending author choices do not invalidate an accepted physical observation."""
     parameters = record.get('parameters')
     if not isinstance(parameters, dict):
@@ -77,10 +125,24 @@ def measurement_feasibility(record, requirements, *, replayed, query_revision=No
     if not replayed:
         pending.append('verify_oracle')
     return {'status': 'pending' if pending else 'ready', 'pending': pending,
+            'next': 'author_on_source' if pending else 'measurement_ready',
             'authoring_modes': requirements.get('authoring_modes', ['authored']),
             'oracle_replayed': replayed,
+            **({'source_options': options} if options else {}),
             **({'query_revision': query_revision} if query_revision else {}),
             'missing_parameters': missing_parameters, 'missing_roles': missing_roles}
+
+
+def requires_source_change(dependency):
+    """Reject an entire source only when a verifier proves the domain is exhausted."""
+    kind = dependency.get('kind')
+    if kind in ('native_container_geometry', 'native_body_tracks', 'native_scene_geometry'):
+        return True
+    if kind in ('public_view_binding', 'shared_visible_landmark') and 'checked_views' in dependency:
+        return True
+    available, required = dependency.get('available'), dependency.get('required')
+    return (kind in ('native_entity_geometry', 'public_view_binding')
+            and type(available) is int and type(required) is int and available < required)
 
 
 def measurement_summary(indexed, requirements, issues):
@@ -91,7 +153,22 @@ def measurement_summary(indexed, requirements, issues):
                      **({'group_id': row['question_group']['id']} if row.get('question_group') else {}),
                      'evidence_id': proof['evidence_id'], **proof['measurement_feasibility']})
     counts = Counter(row['status'] for row in rows)
+    rejected = [issue for issue in issues if issue.get('status') == 'rejected']
     return {'schema': 'benchforge.measurement-feasibility/v1', 'requirements': requirements,
             'ready': counts['ready'], 'pending': counts['pending'],
-            'rejected': sum(issue.get('status') == 'rejected' for issue in issues),
+            'rejected': len(rejected),
+            'source_deficits': sum(requires_source_change(row.get('dependency') or {}) for row in rejected),
             'rows': rows}
+
+
+def completed_obligations(slots, observations):
+    """Count only S3 obligations discharged by the exact registered S4 binding."""
+    proof = observations.get('measurement_feasibility') or {}
+    pending = {(row['template_id'], row['evidence_row_id'], row['evidence_id']): row['pending']
+               for row in proof.get('rows', ()) if row.get('status') == 'pending'}
+    resolved = {}
+    for slot, item in slots.items():
+        key = item['template_id'], item.get('evidence_row_id'), item.get('evidence_id')
+        if key in pending:
+            resolved[slot] = {'item_id': item['item_id'], 'actions': pending[key]}
+    return resolved

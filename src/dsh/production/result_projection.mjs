@@ -154,6 +154,19 @@ export function projectToolResult(state, event) {
   const current = Object.values(receipt.steps || {}).find(row=>row.state!=='completed');
   const statusRead = call.name==='benchforge_pipeline_status';
   const runCompleted = statusRead && completedRunStatus(call.workspace,receipt,view.run,view.plan);
+  const decision = receipt.decision;
+  const sameRun = view.run && sameWorkspacePath(call.workspace, receipt.run, view.run);
+  const committed = decision?.schema==='benchforge.decision/v2' && Number.isSafeInteger(decision.state_rev);
+  if (committed && (statusRead || call.name==='benchforge_pipeline_run') && view.run) {
+    if (!sameRun || decision.state_rev < view.decision?.state_rev) return next;
+  }
+  // After interruption, status can be the first observer of a committed gain.
+  // An identical poll or preflight cannot extend a lease or spend a retry.
+  const recoveredStatus = statusRead && committed && sameRun && view.active && !view.serviceBlock &&
+    !receipt.preflight_only && receipt.schema==='benchforge.pipeline-state/v1' &&
+    receipt.production_contract==='benchforge.production-stages/v1' && executionStages.has(view.stage) &&
+    decision.state_rev > (view.decision?.state_rev ?? -1) &&
+    (!receipt.source_plan || sameWorkspacePath(call.workspace,receipt.source_plan,view.plan));
   // Older automatic handoffs carried the run ID without its execution stage.
   // Restore the approved handoff from the same run's durable status receipt.
   const executionStage=receipt.stage || current?.result?.stage;
@@ -190,7 +203,7 @@ export function projectToolResult(state, event) {
   }
   if(retained) return patch({...next,planReview:snapshot},event,{...changes,workflowTurn:view.turn,plan:receipt.plan});
   // A status query may also confirm completion of this run.
-  const workflow = call.name==='benchforge_pipeline_plan'||call.name==='benchforge_pipeline_run'||call.name==='benchforge_stage_review'||runCompleted||handoffStatus;
+  const workflow = call.name==='benchforge_pipeline_plan'||call.name==='benchforge_pipeline_run'||call.name==='benchforge_stage_review'||runCompleted||handoffStatus||recoveredStatus;
   if(!workflow) {
     if (view.active && view.stage==='S1' && view.review?.stage==='S1' &&
         ['elapsed','continued'].includes(view.review.state) && call.name==='benchforge_scene_preflight' &&
@@ -255,7 +268,7 @@ export function projectToolResult(state, event) {
   if(receipt.decision?.schema==='benchforge.decision/v2') {
     const work=receipt.decision.recovery_work;
     changes.decision=receipt.decision;
-    if (call.name === 'benchforge_pipeline_run' && view.productionStartedAt) {
+    if ((call.name==='benchforge_pipeline_run' || recoveredStatus || handoffStatus || runCompleted) && view.productionStartedAt) {
       const progress = receiptProgress(view.productionProgress, receipt.decision, event.time);
       if (progress) changes.productionProgress = progress;
     }

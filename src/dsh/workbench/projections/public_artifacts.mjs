@@ -8,7 +8,7 @@ import {ApiError, assertSessionDirectory, inside, resolveToken, scopeOf, scopePa
 export const PUBLIC_FIELDS = ['item_id', 'id', 'task_id', 'template_id', 'protocol_id', 'protocol_version',
   'measurement_variant', 'primary_operation', 'catalog_capability_links', 'provided_information', 'scene_group_id',
   'question', 'question_presentation', 'choices', 'media', 'assets', 'output_schema', 'reference_frame', 'history_access_mode',
-  'theme_ids', 'layout_id', 'state_id', 'state_key'];
+  'answer_conventions', 'theme_ids', 'layout_id', 'state_id', 'state_key'];
 export const QUALITY_FIELDS = ['requested', 'accepted', 'shortfall', 'per_template', 'requested_per_template', 'purpose',
   'sft_items',
   'training_bundle_eligible', 'public_asset_count', 'scene_groups', 'rejections', 'source', 'benchmark_approved',

@@ -279,7 +279,9 @@ def execute_step(step, arguments, directory, environment, client):
                     '_review_scope': environment.get('_review_scope')}, directory,
                    config=environment.get('_operation_config'), client=client)
     if operation == 'templates.produce':
+        from functools import partial
         from capabilities.evaluation.benchmark.delivery_quality import preflight_counterfactuals
+        from pipelines.benchmark.execution.delivery_contract import sibling_control_inputs
 
         if environment.get('_template_candidates'):
             from capabilities.task_catalog.template_admission import approved_templates, planned_template_scope
@@ -380,6 +382,8 @@ def execute_step(step, arguments, directory, environment, client):
             # Preserve global item IDs and difficulty slots without slicing its
             # independent evidence ledger a second time.
             shard['_template_offsets'] = {}
+
+        siblings = partial(sibling_control_inputs, environment, step['id'])
         product = produce({**arguments, **shard, 'purpose': environment['inputs'].get('purpose', 'evaluation'),
                         '_measurement_pilot_run': (environment.get('_batch_run')
                                                    if environment['inputs'].get('measurement_pilot') else None),
@@ -396,7 +400,7 @@ def execute_step(step, arguments, directory, environment, client):
                         '_require_native_episode': (environment.get('_assessment') or {}).get('annotations', {}).get('require_native_episode', False),
                         '_require_robot_locomotion': (environment.get('_assessment') or {}).get('annotations', {}).get('require_robot_locomotion', False),
                         '_service_config': environment['inputs'].get('service_config')}, directory,
-                          prepare_controls=preflight_counterfactuals)
+                          prepare_controls=partial(preflight_counterfactuals, sibling_pool=siblings))
         if prepared_collection is not None:
             documents = environment.get('_collection_documents')
             if documents is None:
@@ -441,11 +445,15 @@ def execute_step(step, arguments, directory, environment, client):
             assignment = environment.get('_measurement_slots', {}).get(step['id'])
             if assignment:
                 from pipelines.benchmark.design.measurement_slots import bind_items
+                from pipelines.benchmark.execution.measurement_feasibility import completed_obligations
                 from storage.artifacts import rows as load_rows
                 from storage.operation_outputs import physical_path as resolve_dataset
 
                 authority = load_rows(resolve_dataset(product['dataset']) / 'authority.jsonl')
                 scope['slots'] = bind_items(assignment, authority, observation_collection or collection)
+                resolved = completed_obligations(scope['slots'], observation_collection or collection)
+                if resolved:
+                    product['completed_measurements'] = resolved
             product['production_binding'] = record_binding(product['dataset'], scope, refs)
         return product
     if operation == 'data.package':
@@ -493,6 +501,9 @@ def execute_step(step, arguments, directory, environment, client):
                 result = {**result, 'quality_checked': checked, 'quality_findings': [
                     {**{name: row[name] for name in ('item_id', 'template_id', 'check', 'recovery', 'required', 'review_receipts')
                         if name in row},
+                     **({'format_error_fields': row['format_error_fields'],
+                         'field': ', '.join(row['format_error_fields']), 'issue': row['issue']}
+                        if row.get('format_error_fields') else {}),
                      **control_feedback(row),
                      **({'recovery': 'revise_question_evidence'} if review_requires_evidence_repair(row) else {})}
                     for row in report['issues'] if isinstance(row, dict)
@@ -2227,7 +2238,16 @@ def pipeline_run(args, directory, config=None):
 
 # Read status from trusted run documents, rejecting inference of runs based solely on directories when trusted status is missing.
 def status(args, directory=None, config=None):
-    documents = RunDocuments(args['run'])
+    from storage.operation_outputs import persistent_run_view
+
+    with persistent_run_view(args['run'], config) as root:
+        return logical_value(_committed_status(root))
+
+
+def _committed_status(root):
+    # A status query can overlap a writer. Never replace its staged files with
+    # projections from an earlier receipt or verify against workspace copies.
+    documents = RunDocuments(root, project=False)
     state = documents.load('state.json')
     if state is None:
         raise ValueError(
@@ -2250,4 +2270,4 @@ def status(args, directory=None, config=None):
         if result.get('stage') == 'S3' and result.get('state') == 'needs_evidence' and result.get('shortfall'):
             from pipelines.benchmark.execution.production_stages import annotation_repair_contract
             result['annotation_repair'] = annotation_repair_contract(result['shortfall'])
-    return {'run': str(Path(args['run']).resolve()), **state}
+    return {'run': str(logical_path(documents.root)), **state}

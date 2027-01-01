@@ -14,11 +14,15 @@ from capabilities.dataset_authoring.assessment_input_contracts import (
 )
 from capabilities.dataset_authoring.evidence_contract import open_workspace_source
 from capabilities.dataset_authoring.fixed_native import Capture, center_projections, optical_rotation, transform
+from capabilities.dataset_authoring.measurement_publication import (
+    CENTER_RULE, CENTER_TABLE, REGION_TABLE, publish_centers, publish_region,
+)
 from capabilities.dataset_authoring.observation_inputs import RGBD_ATTACHMENT_ROLES, required_rgbd_roles
 from capabilities.dataset_authoring.question_writing import validate_spec
 from capabilities.dataset_authoring.replay_cache import cached_file, version
 from capabilities.dataset_authoring.stock_depth import PIXEL_DEPTH_TEMPLATES
 from capabilities.task_catalog.execution_support import execution_template_id
+from capabilities.task_catalog.measurement_roles import DISTANCE_PROGRAMS
 from service_access.access_scope import current_access
 from storage.artifacts import read, write
 
@@ -125,9 +129,11 @@ def _depth_unit(capture, view, files, *, require_match=False):
 
 def _center_labels(template_id, parameters, presentation, aliases=None):
     """Map accepted measured IDs to explicit short names from the public question."""
-    if template_id in ('C01-T01', 'C01-T02'):
+    if template_id in ('C01-T01', 'C01-T02', 'C24-T01', 'C32-T01'):
         names = [parameters['A'], parameters['B']]
-    elif template_id in ('C04-T01', 'C04-T02') and isinstance(parameters.get('objects'), list):
+    elif template_id == 'C25-T01':
+        names = [parameters[key] for key in 'ABC']
+    elif template_id in DISTANCE_PROGRAMS and isinstance(parameters.get('objects'), list):
         from capabilities.dataset_authoring.measurement_roles import distance_targets
 
         names = distance_targets(parameters)
@@ -160,17 +166,13 @@ def _center_labels(template_id, parameters, presentation, aliases=None):
     return tuple(mapped.items())
 
 
-def _center_overlay(capture, index, labels):
+def _center_projections(capture, index, labels):
     # Static settled centers must never be used to label a moving retained frame.
     if (len(labels) < 2 or capture.references and capture.references[index]
             or capture.root / 'evidence.json' not in capture.approved):
-        return None
-    label_by_id = dict(labels)
-    rows = center_projections(capture, index, list(label_by_id))
-    if any(row['status'] != 'visible' for row in rows):
-        return None
-    markers = {label_by_id[row['object_id']]: (row['pixel']['column'], row['pixel']['row']) for row in rows}
-    return _marker_overlay(capture, index, markers)
+        return ()
+    rows = center_projections(capture, index, [key for key, _ in labels])
+    return rows if all(row['status'] == 'visible' for row in rows) else ()
 
 
 def _marker_overlay(capture, index, markers, edges=None, *, layout=None):
@@ -276,15 +278,32 @@ def needs_axis_rebinding(template, spec):
 
 def preserve_axis_samples(spec, revised):
     """Keep the source pixel binding on an edited public packet."""
-    legend = next((line for line in (spec.get('context') or ()) if isinstance(line, str)
-                   and line.startswith(AXIS_PIXELS)), None)
-    if not legend or AXIS_SAMPLE_RULE not in (spec.get('conditions') or ()):
-        return revised
-    if any(not isinstance(revised.get(key), list) or not all(isinstance(line, str) for line in revised[key])
-           for key in ('conditions', 'context')):
-        raise InvalidQuestionPresentation('Keep the public context and conditions as lists of text.')
-    if any(line.startswith(AXIS_PIXELS) and line != legend for line in revised['context']):
+    region = next((line for line in (spec.get('context') or ()) if isinstance(line, str)
+                   and line.startswith(REGION_TABLE)), None)
+    if region:
+        _restore_table(revised, REGION_TABLE, region)
+    for prefix, rule in ((AXIS_PIXELS, AXIS_SAMPLE_RULE), (CENTER_TABLE, CENTER_RULE)):
+        _preserve_samples(spec, revised, prefix, rule)
+    return revised
+
+
+def _restore_table(revised, prefix, legend):
+    context = revised.get('context')
+    if not isinstance(context, list) or not all(isinstance(line, str) for line in context):
+        raise InvalidQuestionPresentation('Keep the public context as a list of text.')
+    if any(line.startswith(prefix) and line != legend for line in context):
         raise InvalidQuestionPresentation('Keep the frozen pixel coordinates or omit the table to inherit it.')
+    revised['context'] = [line for line in context if line != legend] + [legend]
+
+
+def _preserve_samples(spec, revised, prefix, rule):
+    legend = next((line for line in (spec.get('context') or ()) if isinstance(line, str)
+                   and line.startswith(prefix)), None)
+    if not legend or rule not in (spec.get('conditions') or ()):
+        return
+    if not isinstance(revised.get('conditions'), list) or not all(isinstance(line, str) for line in revised['conditions']):
+        raise InvalidQuestionPresentation('Keep the public context and conditions as lists of text.')
+    _restore_table(revised, prefix, legend)
     for line in (revised.get('stem'), *revised['conditions'], *revised['context']):
         if isinstance(line, str) and re.search(
                 r'\b(?:median|mean|average|averaged|smoothed)\b.{0,32}\bdepth\b|'
@@ -293,9 +312,7 @@ def preserve_axis_samples(spec, revised):
     roles = {ref.get('role') for ref in revised.get('observation_inputs', ()) if isinstance(ref, dict)}
     if not {'rgb', 'marker_image', 'depth', 'calibration'} <= roles:
         raise InvalidQuestionPresentation('Retain the RGB view, projected markers, calibration and depth inputs.')
-    revised['context'] = [line for line in revised['context'] if line != legend] + [legend]
-    revised['conditions'] = [line for line in revised['conditions'] if line != AXIS_SAMPLE_RULE] + [AXIS_SAMPLE_RULE]
-    return revised
+    revised['conditions'] = [line for line in revised['conditions'] if line != rule] + [rule]
 
 
 def publish_certified_rgbd(record, template, base, receipt, output, published, *, native_points=False):
@@ -311,9 +328,16 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
     required = {RGBD_ATTACHMENT_ROLES[role] for role in required_rgbd_roles(claims, record.get('provided_information'))}
     if policy:
         required = (required | (set(policy['required_roles']) & set(RGBD_ATTACHMENT_ROLES.values()))) & set(policy['allowed_roles'])
-    correspondence = (execution_template_id(template) == 'C27-T03' and 'operator_program' not in template)
-    if not required and not correspondence and not native_points:
+    program = execution_template_id(template) if 'operator_program' not in template else None
+    correspondence = program == 'C27-T03'
+    if not required and not correspondence and not native_points and program != 'C68-T01':
         return set()
+    capture = Capture(record, base, receipt)
+    if program == 'C68-T01':
+        spec = publish_region(capture, record['parameters'], spec)
+        record['question_spec'] = spec
+        if not required:
+            return capture.dependencies
     if (correspondence and len(media) == 2 and not assets
             and not {'media_labels', 'observation_inputs', 'image_display'}.intersection(spec)):
         spec = {**spec, 'media_labels': ['Figure 1', 'Figure 2']}
@@ -372,9 +396,7 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
         elif (ref['representation'] == 'public_json'
               and Path(assets[ref['index']]).stem.lower().startswith('calibration')):
             roles[index] = 'calibration'
-    native_depth_query = (execution_template_id(template) in PIXEL_DEPTH_TEMPLATES
-                          and 'operator_program' not in template)
-    capture = Capture(record, base, receipt)
+    native_depth_query = program in PIXEL_DEPTH_TEMPLATES
     public_images = {ref['index']: ref for index, ref in enumerate(references)
                      if ref['source'] == 'media' and roles.get(index) == 'rgb'}
     if native_depth_query and len(media) == 1:
@@ -383,12 +405,25 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
                  if (capture.references and capture.references[index])
                  or (capture.root / (capture.media[index].stem + '.json')).resolve() in capture.approved}
     axis_pixels = None
-    if execution_template_id(template) == 'C24-T03' and 'operator_program' not in template and 'depth' in required:
+    if program == 'C24-T03' and 'depth' in required:
         if len(media) != 1 or 0 not in certified:
             raise InvalidQuestionPresentation('Use one certified RGB-D frame for a signed axis query.')
         from capabilities.dataset_authoring.stock_calibrated_views import validate_axis_depth_observability
 
         axis_pixels = validate_axis_depth_observability(capture, record['parameters'])
+    # The surface of a visible object and its geometric center have different
+    # depths. A certified single view needs an explicit center reconstruction.
+    center_query = (program in DISTANCE_PROGRAMS | {'C01-T01', 'C11-T01', 'C24-T01', 'C25-T01', 'C32-T01'}
+                    and len(media) == 1 and 0 in certified and not any(capture.references or ())
+                    and capture.root / 'evidence.json' in capture.approved and 'depth' in required)
+    labels = ()
+    if policy and 'marker_image' in policy['required_roles'] and (center_query or 'marker_image' not in roles.values()):
+        labels = _center_labels(program, record['parameters'], presentation, spec.get('marker_labels'))
+    center_rows = _center_projections(capture, 0, labels) if center_query else ()
+    if center_query and 'marker_image' in roles.values() and not center_rows:
+        raise InvalidQuestionPresentation(
+            'Bind each measured entity to a distinct short name in question_spec.marker_labels. '
+            'Select a view with valid depth on each object at its projected center.')
     depth_files = list(dict.fromkeys(
         (Path(base) / assets[ref['index']]).resolve()
         for index, ref in enumerate(references) if roles.get(index) == 'depth' and ref['source'] == 'assets'))
@@ -399,17 +434,20 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
         frame_index = next(iter(certified))
         view = capture.view(frame_index, camera_only=True)
         if depth_files:
-            if native_depth_query or axis_pixels:
+            if center_rows or not (native_depth_query or axis_pixels):
+                frame_units[frame_index] = _depth_unit(capture, view, depth_files, require_match=True)
+            if native_depth_query or axis_pixels or center_rows:
                 # The stock query uses the exact native samples, including for
                 # comparisons near a tolerance boundary. Publish a lossless
                 # metre raster when an alternative encoding was supplied.
                 replace_depth = {index for index, role in roles.items() if role == 'depth'}
-            else:
-                frame_units[frame_index] = _depth_unit(capture, view, depth_files, require_match=True)
         with Image.open(capture.media[frame_index]) as image:
             frame_size = list(image.size)
         for index, role in roles.items():
             if role != 'calibration':
+                continue
+            if center_rows:
+                invalid_calibration.add(index)
                 continue
             path = (Path(base) / assets[references[index]['index']]).resolve()
             try:
@@ -424,14 +462,11 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
                 continue
             if payload.get('schema') != CALIBRATION_SCHEMA or not depth_files:
                 continue
-            unit = 'm' if axis_pixels else frame_units[frame_index]
+            unit = 'm' if replace_depth else frame_units[frame_index]
             if unit is not None and payload.get('depth_unit') != unit:
                 invalid_calibration.add(index)
     replaced = invalid_calibration | replace_depth
     missing = required - {role for index, role in roles.items() if index not in replaced}
-    labels = ()
-    if policy and 'marker_image' in policy['required_roles'] and 'marker_image' not in roles.values():
-        labels = _center_labels(template['id'], record['parameters'], presentation, spec.get('marker_labels'))
     overlays = {}
     if native_points:
         if template['id'] != 'C14-T01' or 0 not in certified:
@@ -440,13 +475,16 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
     marker_slots = {}
     outlines = {}
     axis_layout = None
-    if axis_pixels:
+    if axis_pixels or center_rows:
         previous = [i for i, role in roles.items() if role == 'marker_image']
         if previous:
             if len(previous) != 1 or references[previous[0]]['source'] != 'assets':
-                raise InvalidQuestionPresentation('Omit custom axis markers or provide one overlay asset.')
+                raise InvalidQuestionPresentation('Omit custom center markers or provide one overlay asset.')
             marker_slots[0] = references[previous[0]]['index']
             replaced.update(previous)
+    if center_rows:
+        spec = publish_centers(capture, 0, dict(labels), center_rows, spec)
+    if axis_pixels:
         with Image.open(capture.media[0]) as image:
             overlays[0], axis_layout, legend = _axis_marker_layout(image.size, axis_pixels)
         spec = _axis_spec(spec, legend, record['parameters']['relation'])
@@ -505,8 +543,11 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
                         f'Markers in media[{index}] are too close to an edge or each other. '
                         'Select separated visible pixels or supply a legible annotated image.')
             else:
-                overlay = _center_overlay(capture, index, labels)
-                key = (image_path, 'center_markers', labels)
+                rows = center_rows if center_query else _center_projections(capture, index, labels)
+                names = dict(labels)
+                markers = {names[row['object_id']]: (row['pixel']['column'], row['pixel']['row']) for row in rows}
+                overlay = _marker_overlay(capture, index, markers) if markers else None
+                key = (image_path, 'center_markers', tuple(markers.items()))
                 prefix = 'Projected center markers for '
 
             if overlay is not None:
@@ -588,7 +629,7 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
                               'representation': 'public_json' if role == 'calibration' else 'image',
                               'role': role})
 
-    if derive_marker and not any(ref.get('role') == 'marker_image' for ref in additions):
+    if (derive_marker or center_rows) and not any(ref.get('role') == 'marker_image' for ref in additions):
         raise InvalidQuestionPresentation(
             'Center markers require all measured entities to be visible on the same certified RGB frame.')
     if not additions:
@@ -596,7 +637,7 @@ def publish_certified_rgbd(record, template, base, receipt, output, published, *
     references = [ref for index, ref in enumerate(references) if index not in replaced] + additions
     record['assets'] = assets
     record['question_spec'] = {**spec, 'observation_inputs': references}
-    if axis_pixels:
+    if axis_pixels or center_rows:
         preserve_axis_samples(record['question_spec'], record['question_spec'])
     if display:
         record['question_spec']['image_display'] = {**display, 'evaluation': [

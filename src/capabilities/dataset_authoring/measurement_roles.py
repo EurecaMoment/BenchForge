@@ -9,6 +9,133 @@ from capabilities.task_catalog.measurement_roles import (
 from capabilities.task_catalog.observation_contracts import execution_template_id
 
 
+# These predicates are part of the measurement, including when a wording
+# variant or a presentation-only repair replaces all authored conditions.
+AXIS_RULE = ('Compare the three world XYZ components of the subject center minus the reference center. '
+             'Use the signed axis with the largest absolute component.')
+REACH_RULE = ('Use the closed zero-width segment from the tool origin to the contact point. '
+              'Its length must be at most the maximum reach. Any contact with a listed obstacle '
+              'blocks extension, including at either endpoint.')
+VISIBILITY_RULE = 'An object is visible in a view if at least one pixel of that object appears, including partial views.'
+REGION_RULE = ('Select only the listed candidate IDs whose projected centers lie in the polygon. '
+               'Edges and vertices are included.')
+
+_RULES = {
+    'C24-T01': AXIS_RULE, 'C32-T01': AXIS_RULE, 'C10-T03': REACH_RULE,
+    'C28-T03': VISIBILITY_RULE, 'C63-T03': VISIBILITY_RULE, 'C68-T01': REGION_RULE,
+}
+
+# Only reject explicit contrary instructions. Free prose and unrecognised
+# paraphrases still undergo the independent review.
+_CONFLICTS = {
+    AXIS_RULE: re.compile(
+        r'\b(?:only (?:compare|use|consider)|ignore all but|solely (?:on|by)) (?:the )?'
+        r'(?:height|elevation|vertical|[xyz](?:[- ]axis|[- ]coordinate))\b|'
+        r'\b(?:height|elevation|vertical component|[xyz][ -]axis) only\b|'
+        r'\b(?:compare|use|consider) only (?:the )?(?:heights?|vertical|[xyz][ -](?:axis|coordinate))\b|'
+        r'\b(?:above or below|higher or lower|left or right|in front of or behind)\b|'
+        r'\b(?:ignore|disregard) (?:the )?[xyz](?:[ /,]+(?:and )?[xyz])?[- ](?:axes|axis|components?)\b', re.I),
+    REACH_RULE: re.compile(
+        r'\b(?:touch(?:ing)?|contact|tangency)\b(?:(?!\b(?:not|never)\b)[^.;\n]){0,60}\b(?:is |are )?'
+        r'(?:allowed|permitted|acceptable|ignored|does not (?:count|block))\b|'
+        r'\b(?:ignore|allow|exclude|permit) (?:\w+[ -]){0,5}(?:contact|touching|endpoint)\b|'
+        r'\b(?:only (?:a )?penetration|penetration (?:greater than|exceeding|threshold)|'
+        r'open segment|excluding (?:the )?(?:target|endpoint))\b', re.I),
+    VISIBILITY_RULE: re.compile(
+        r'\b(?:clearly (?:visible|identifiable|recognizable|recognisable|identify|identified|recognize|recognized)|'
+        r'(?:only|must be) fully visible|exclude partial(?:ly visible)? (?:views|objects))\b', re.I),
+    REGION_RULE: re.compile(
+        r'\b(?:strictly (?:inside|within)|(?:exclude|ignore) (?:the )?(?:polygon )?boundar(?:y|ies)|'
+        r'(?:boundar(?:y|ies)|edges?|vertices) (?:\w+ ){0,3}(?:excluded|ignored|do(?:es)? not count))\b', re.I),
+}
+
+
+def _measurement_rule(template):
+    if 'operator_program' in template:
+        program = template['operator_program'] or {}
+        result = program.get('result', {}).get('ids')
+        if result and any(step['id'] == result and step['op'] == 'visible_entity_ids'
+                          for step in program['steps']):
+            return VISIBILITY_RULE
+        return None
+    return _RULES.get(execution_template_id(template))
+
+
+def bind_public_rule(template, parameters, spec):
+    """Render the fixed predicate, preserving the author's wording and input data."""
+    rule = _measurement_rule(template)
+    if not rule:
+        return
+    conditions = spec.get('conditions')
+    if isinstance(conditions, list) and conditions and rule not in conditions:
+        spec['conditions'] = [*conditions, rule]
+    if rule == REACH_RULE and {'base', 'target', 'reach', 'scene'} <= parameters.keys():
+        from capabilities.dataset_authoring.stock_early_geometry import reach_public_context
+
+        if isinstance(parameters['scene'], dict) and 'obstacles_m' in parameters['scene']:
+            context = spec.get('context', [])
+            if isinstance(context, list):
+                facts = reach_public_context(parameters)
+                spec['context'] = [*context, *(line for line in facts if line not in context)]
+
+
+def _check_measurement_rule(template, presentation):
+    rule = _measurement_rule(template)
+    if not rule:
+        return
+    for line in (presentation.get('stem'), *(presentation.get('conditions') or ()),
+                 *(presentation.get('context') or ()), presentation.get('response')):
+        if not isinstance(line, str) or line == rule:
+            continue
+        if _CONFLICTS[rule].search(line):
+            raise ValueError('Revise the public measurement rule or choose a matching operator. ' + rule)
+        if rule == AXIS_RULE and re.search(r'\b(?:return|choose|answer|only)\b', line, re.I):
+            signed = re.findall(r'[+\-−]([XYZ])\b', line, re.I)
+            if len(signed) >= 2 and len({axis.upper() for axis in signed}) == 1:
+                raise ValueError('A single signed axis cannot define the three-axis comparison. ' + rule)
+
+
+def public_candidate_id(option):
+    """Use an expressly declared entity ID or the standard ID: label syntax."""
+    if not isinstance(option, str):
+        raise ValueError('List each option as its scored ID, optionally followed by ": label".')
+    tag = re.search(r'\((?:entity\s+)?id\s*:\s*([^()]+)\)\s*$', option, re.I)
+    identifier = (tag[1] if tag else option.partition(':')[0]).strip()
+    if not identifier:
+        raise ValueError('Each public option needs a scored ID.')
+    return identifier
+
+
+def _check_public_ids(template, parameters, presentation, answer):
+    """Set scorers use IDs verbatim. A displayed roster must cover every selected ID."""
+    options = presentation.get('options')
+    if not options or template.get('output_kind') != 'id_set':
+        return
+    identifiers = [public_candidate_id(option) for option in options]
+    domain = set(identifiers)
+    if len(domain) != len(identifiers):
+        raise ValueError('Use each scored candidate ID exactly once in the public options.')
+    if answer and isinstance(answer, dict) and not set(answer.get('ids', ())) <= domain:
+        raise ValueError('A scored ID is absent from the public options. List each candidate as ID: label '
+                         'and ask for IDs. Bind the full candidate set before replay.')
+    if 'operator_program' in template:
+        return
+    program = execution_template_id(template)
+    if program == 'C63-T03' and 'viewpoints' in parameters:
+        from capabilities.dataset_authoring.route_graph import labeled_values
+
+        expected = {key for key, _ in labeled_values(parameters['viewpoints'], 'viewpoints')}
+        if expected != domain:
+            raise ParameterError('viewpoints', 'Use exactly the displayed viewpoint IDs as keys.')
+    if program in ('C68-T01', 'C24-T03') and 'candidates' in parameters:
+        if program == 'C24-T03':
+            domain -= {'None', parameters['relation']['anchor']}
+        candidates = parameters['candidates']
+        if (not isinstance(candidates, list) or not all(isinstance(key, str) for key in candidates)
+                or len(candidates) != len(domain) or set(candidates) != domain):
+            raise ParameterError('candidates', 'Use exactly the displayed candidate IDs.')
+
+
 def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
@@ -129,7 +256,7 @@ def public_distance_answer(answer, record):
 
 def _ordered_relation(template, parameters, presentation):
     """Reject provable reversals. Paraphrases still receive the independent wording review."""
-    if execution_template_id(template) != 'C24-T01' or 'operator_program' in template:
+    if _RULES.get(execution_template_id(template)) != AXIS_RULE or 'operator_program' in template:
         return
     markers = presentation.get('marker_labels') or {}
     if not isinstance(markers, dict):
@@ -157,7 +284,11 @@ def _ordered_relation(template, parameters, presentation):
 
 
 def validate_public_roles(template, parameters, presentation, answer=None):
-    if not parameters or 'id' not in template or 'operator_program' in template:
+    if 'id' not in template:
+        return
+    _check_public_ids(template, parameters or {}, presentation, answer)
+    _check_measurement_rule(template, presentation)
+    if not parameters or 'operator_program' in template:
         return
     _ordered_relation(template, parameters, presentation)
     if execution_template_id(template) not in DISTANCE_PROGRAMS or not {'objects', 'anchor'} <= parameters.keys():

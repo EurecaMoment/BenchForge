@@ -102,3 +102,85 @@ def test_all_templates_publish_roles_and_draft_modes_without_assuming_parent_sem
     with pytest.raises(ParameterError, match='parameters.target'):
         bind_frozen_public_query(custom, {'target': 'lamp'}, {})
     bind_frozen_public_query(custom, {'target': 4}, {})
+
+
+@pytest.mark.parametrize(('program', 'parameters', 'wrong', 'expected'), [
+    ('C24-T01', {'A': 'desk', 'B': 'seat'}, 'Compare only the heights.', 'largest absolute'),
+    ('C24-T01', {'A': 'desk', 'B': 'seat'}, 'Return +Y or -Y.', 'largest absolute'),
+    ('C32-T01', {'A': 'desk', 'B': 'seat'}, 'Which is higher or lower?', 'largest absolute'),
+    ('C10-T03', {'reach': 1}, 'Contact at the endpoint is allowed.', 'either endpoint'),
+    ('C10-T03', {'reach': 1}, 'Ignore contact with the target.', 'either endpoint'),
+    ('C63-T03', {'viewpoints': {'vp1': 0}}, 'The object must be clearly visible.', 'one pixel'),
+    ('C68-T01', {'region': []}, 'Boundary positions are excluded.', 'vertices'),
+])
+def test_public_predicates_are_bound_by_executable_contract_and_survive_repairs(
+        program, parameters, wrong, expected):
+    from capabilities.dataset_authoring.production import repaired_question_spec
+
+    template = {'id': 'wording-revision', 'base_template_id': program}
+    spec = {'stem': 'Use this observation.', 'context': [], 'conditions': ['Keep the same frame.']}
+    bind_frozen_public_query(template, parameters, spec)
+    bind_frozen_public_query(template, parameters, spec)
+    assert sum(expected in line for line in spec['conditions']) == 1
+    revised = repaired_question_spec(spec, {'conditions': [wrong]})
+    with pytest.raises(ValueError, match=expected):
+        bind_frozen_public_query(template, parameters, revised)
+
+
+def test_closed_region_uses_one_visible_roster_for_public_projection_and_truth(catalog, accepted, tmp_path):
+    from capabilities.dataset_authoring.camera_publication import publish_certified_rgbd
+    from capabilities.dataset_authoring.collection_recovery import prepare_parameters
+    from capabilities.dataset_authoring.fixed_geometry import includes_pixel, region_members
+    from capabilities.dataset_authoring.measurement_publication import REGION_TABLE
+    from capabilities.dataset_authoring.production import repaired_question_spec
+
+    capture = tmp_path / 'capture'
+    image = capture / 'view_0.png'
+    camera = {'K': [[2, 0, 10.5], [0, 2, 10.5], [0, 0, 1]], 'pixel_center_offset_px': [.5, .5],
+              'matrix_layout': 'usd_row_vectors',
+              'T_world_camera_usd': [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}
+    entities = {key: {'id': key, 'current_center': [x, 0, -2]}
+                for key, x in [('shelf_tall', 0), ('water', 1), ('other', .5), ('hidden', 1)]}
+    (capture / 'evidence.json').write_text(json.dumps({'entities': entities}))
+    (capture / 'view_0.json').write_text(json.dumps({
+        'frame_id': 'view_0', 'image': image.name, 'camera': camera,
+        'objects': [{'object_id': key, 'mask': {'area_px': int(key != 'hidden')}} for key in entities]}))
+    template = catalog['C68-T01']
+    params = {'image': 'Figure 1', 'region': [[10, 9], [11, 9], [11, 11], [10, 11]]}
+    record = {'media': [str(image)], 'parameters': params, 'question_spec': {
+        'stem': 'Select the objects.', 'conditions': ['Use the first image.'], 'context': [],
+        'options': [{'id': 'shelf_tall', 'value': 'tall shelf'}, 'water bottle (entity ID: water)']}}
+    prepare_parameters(template, record, authored_options=True)
+    publish_certified_rgbd(record, template, tmp_path, accepted, tmp_path / 'public', {})
+    spec = record['question_spec']
+    frozen = record['parameters']
+    bound = Capture(record, tmp_path, accepted)
+    assert region_members(bound, params) == {'ids': ['other', 'shelf_tall', 'water']}
+    expected = region_members(bound, frozen)
+    assert expected == {'ids': ['shelf_tall', 'water']}
+    table = next(line for line in spec['context'] if line.startswith(REGION_TABLE))
+    public = json.loads(table.removeprefix(REGION_TABLE))
+    assert sorted(key for key, center in public['centers'].items()
+                  if includes_pixel(public['polygon'], center)) == expected['ids']
+    assert table in repaired_question_spec(spec, {'context': []})['context']
+    with pytest.raises(ParameterError, match='Unavailable'):
+        region_members(bound, {**frozen, 'candidates': ['hidden']})
+    with pytest.raises(ValueError, match='absent'):
+        validate_choice(template, {'ids': ['other']}, spec, parameters=frozen)
+
+
+def test_public_id_set_check_also_applies_to_independent_custom_programs():
+    custom = {'id': 'custom', 'operator_program': {'steps': []}, 'output_kind': 'id_set'}
+    spec = {'options': ['A: chest', 'B: shelf']}
+    validate_choice(custom, {'ids': ['A']}, spec)
+    with pytest.raises(ValueError, match='absent'):
+        validate_choice(custom, {'ids': ['chest']}, spec)
+    with pytest.raises(ValueError, match='exactly once'):
+        validate_choice(custom, {'ids': ['A']}, {'options': ['A: chest', 'A: shelf']})
+    program = {'steps': [{'id': 'seen', 'op': 'visible_entity_ids'}], 'result': {'ids': 'seen'}}
+    direct = {**custom, 'operator_program': program, 'composition_anchor': 'C10-T03'}
+    spec['conditions'] = ['Use the first view.']
+    bind_frozen_public_query(direct, {}, spec)
+    assert 'one pixel' in spec['conditions'][-1]
+    with pytest.raises(ValueError, match='one pixel'):
+        bind_frozen_public_query(direct, {}, {'conditions': ['Only clearly identifiable objects count.']})

@@ -415,9 +415,16 @@ def compile_program(program, parameters, answer_fields, *, interactive=False, ev
         if op.source not in sources_allowed or (interactive and op.source == 'public'):
             raise ValueError(f'Operator {op_name} requires {op.source} input')
         refs = set()
-        for arg, expected in zip(args, op.args):
+        for index, (arg, expected) in enumerate(zip(args, op.args)):
             if not isinstance(arg, dict) or len(arg) != 1:
-                raise ValueError('Each argument must select exactly one parameter, step, value or declared role')
+                forms = ['{"parameter":"name"}', '{"step":"prior_step"}', '{"value":1}']
+                if evidence_roles is not None:
+                    forms.insert(0, '{"role":"declared_name"}')
+                raise ValueError(
+                    f'Step {name} ({op_name}) args[{index}] expects {expected}. '
+                    'Each argument must be a JSON object with exactly one key. '
+                    f'Use a matching type from {", ".join(forms)}. Replace string placeholders throughout args.'
+                )
             kind, value = next(iter(arg.items()))
             if kind == 'step' and isinstance(value, str) and value in steps:
                 actual = steps[value]
@@ -438,7 +445,8 @@ def compile_program(program, parameters, answer_fields, *, interactive=False, ev
                 if actual == 'string' and len(value) > 160:
                     raise ValueError('Program text literals are limited to 160 characters')
             else:
-                raise ValueError(f'Unresolved operator argument in step {name}')
+                raise ValueError(f'Unresolved operator argument in step {name}, args[{index}] '
+                                 f'({op_name} expects {expected}). Check declared names and prior step IDs.')
             if not _compatible(actual, expected):
                 raise ValueError(f'Step {name} requires {expected}, got {actual}')
         sources.add(op.source)

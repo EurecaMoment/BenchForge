@@ -5,6 +5,7 @@ import re
 from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS
 from capabilities.dataset_authoring.control_files import CONTROL_ROLES, read_control_file
 from pipelines.benchmark.execution.bindings import binding_roots
+from pipelines.benchmark.execution.measurement_feasibility import requires_source_change
 from pipelines.benchmark.execution.targeted_replay import choice_requires_question_revision, review_requires_evidence_repair
 
 
@@ -181,8 +182,19 @@ def control_feedback(row):
         reason = 'Use a single JSON object keyed by changed and invariant. Check duplicate keys and the target item ID.'
     elif 'expected effect' in detail:
         reason = 'The replay did not produce the required effect.'
+    elif 'measurement format' in detail:
+        reason = 'Preserve the original unit scale, coordinate frame and axis order in both controls.'
+    elif 'fixed replay' in detail:
+        reason = ('The submitted answer disagrees with the registered solver. Use an existing S4 item_id '
+                  'or recompute the answer from the revised parameters and certified evidence.')
     elif 'lineage' in detail:
         reason = 'Select controls in the same approved scene lineage.'
+    elif 'UTF-8 JSON' in detail:
+        facts['field'] = 'provenance.path'
+        reason = 'Bind provenance.path to the native JSON evidence document. Put image files in media.'
+    elif 'observation_inputs' in detail:
+        facts['field'] = 'question_spec.observation_inputs'
+        reason = 'Index media and assets separately from zero. Keep every referenced public attachment.'
     elif 'provenance' in detail:
         reason = 'Verify provenance.task_id, provenance.revision (integer) and provenance.path against the accepted source.'
     elif 'question_spec' in detail or 'parameters object' in detail:
@@ -308,13 +320,18 @@ def _task(step, operation, result, issues=(), *, source_step=None, binding=None)
     if operation == 'supply_counterfactuals':
         # One item can have separate findings per role. Preserve both in stable order.
         required = defaultdict(set)
+        verified = defaultdict(set)
         for row in issues:
             if isinstance(row.get('item_id'), str):
-                missing, _ = control_roles(row)
+                missing, passed = control_roles(row)
                 required[row['item_id']].update(missing)
+                verified[row['item_id']].update(passed)
         task['required'] = {item: [role for role in CONTROL_ROLES if role in required[item]]
                             for item in task['scope']['items']}
         task['scope']['required_controls'] = task['required']
+        retained = {item: sorted(roles - required[item]) for item, roles in verified.items() if roles - required[item]}
+        if retained:
+            task['scope']['verified_controls'] = retained
         task['completion'].update(
             key='item_id',
             value='Repair scope.required_controls under each item ID. Keep verified roles in the pair. '
@@ -741,14 +758,14 @@ def scoped_step_tasks(step, result, plan, state, documents):
         defects = frozen_track_deficits(plan, parent.get('result') or {}, result)
         if not defects:
             defects = [row for row in result.get('issues') or () if isinstance(row, dict)
-                       and (row.get('dependency') or {}).get('kind') in ('native_container_geometry', 'native_body_tracks')]
+                       and requires_source_change(row.get('dependency') or {})]
         if defects:
             task = _task(step, 'replace_collection_evidence', result, defects,
                          source_step=source, binding='replay_deficient_step')
             _collection_preview(task, plan, state)
-            motion = any(row['dependency']['kind'] == 'native_body_tracks' for row in defects)
-            need = ('Use reference_body_paths for synchronized measurements of the missing bodies. '
-                    if motion else 'Select an approved source containing the required cavity and solids. ')
+            need = 'Select an approved observation satisfying each listed source requirement. '
+            if any(row['dependency']['kind'] == 'native_body_tracks' for row in defects):
+                need += 'Use reference_body_paths for synchronized measurements of the missing bodies. '
             task['completion'].update(
                 requires=['evidence'], value=need + 'Replace only the affected observations. Submit the complete '
                 'corrected S3 JSONL through replay_deficient_step.evidence before authoring again.')
@@ -814,8 +831,7 @@ def scoped_step_tasks(step, result, plan, state, documents):
         environment = {'inputs': plan.get('inputs', {}), 'accepted_scenes': scenes}
         findings = list(_findings(result))
         for row in (result.get('candidate_pool') or {}).get('diagnostics') or ():
-            if isinstance(row, dict) and (row.get('dependency') or {}).get('kind') in (
-                    'native_scene_geometry', 'native_container_geometry'):
+            if isinstance(row, dict) and requires_source_change(row.get('dependency') or {}):
                 findings.append({k: row[k] for k in ('template_id', 'check', 'record', 'dependency') if k in row})
         shortage = closed_attribute_shortage(environment, findings, _shortfalls(result))
         if shortage:
@@ -868,6 +884,16 @@ def _collection_recovery(task, plan, state, result):
         notes.append('Incremental attempts paused. Preflight one complete corrected JSONL ledger for this '
                      'step including prior certified rows. Submit its path as a string, not an array.')
     findings = [*_findings(result), *(pool.get('diagnostics') or ())]
+    deficits = [row for row in findings if isinstance(row, dict)
+                and requires_source_change(row.get('dependency') or {})]
+    if deficits:
+        completion['measurement_work'] = {
+            'count': len(deficits), 'actions': ['replace_collection_evidence'],
+            'examples': [{key: row[key] for key in ('template_id', 'record', 'dependency') if key in row}
+                         for row in deficits[:8]],
+        }
+        notes.append('The listed sources lack required physical facts. Preserve admitted rows and '
+                     'choose other accepted observations or collect the missing facts within the contract.')
     if any(isinstance(row, dict) and row.get('issue') == 'Observation references a scene outside the accepted S2 revisions'
            for row in findings):
         sources = [dict(task_id=row['task_id'], revision=row['revision'])
@@ -887,8 +913,11 @@ def _collection_recovery(task, plan, state, result):
 
 
 def _measurement_work(task, step, state):
-    """Carry pending S3 obligations to the first S4 author, scoped to the current shard."""
-    if task['operation'] != 'author_questions':
+    """Expose source options on repairs without replacing a more recent S4 finding."""
+    completion = task['completion']
+    rows = set(task['scope']['evidence_rows'])
+    initial = task['operation'] == 'author_questions'
+    if 'measurement_work' in completion or not initial and not rows:
         return
     sources = binding_roots(step.get('arguments', {}).get('evidence'))
     if len(sources) != 1:
@@ -900,12 +929,21 @@ def _measurement_work(task, step, state):
     proof = result.get('measurement_feasibility') or {}
     templates = task['scope']['missing']
     groups = step.get('question_group_ids')
-    pending = [row for row in proof.get('rows', ()) if row['status'] == 'pending'
+    pending = [row for row in proof.get('rows', ())
+               if (row['status'] == 'pending' if initial else row.get('source_options'))
+               and (not rows or row['evidence_row_id'] in rows)
                and (not templates or row['template_id'] in templates)
                and (groups is None or row.get('group_id') in groups)]
     if not pending:
         return
-    completion = task['completion']
+    if not initial:
+        completion['measurement_work'] = {
+            'count': len(pending), 'actions': ['check_source_bindings'],
+            'examples': [{key: row[key] for key in ('template_id', 'evidence_row_id', 'source_options')}
+                         for row in pending[:8]],
+            'evidence': result.get('evidence'), 'collection_revision': result.get('collection_revision'),
+        }
+        return
     actions = sorted({action for row in pending for action in row['pending']})
     completion['measurement_work'] = {
         'count': len(pending), 'examples': pending[:8], 'actions': actions,
@@ -913,6 +951,9 @@ def _measurement_work(task, step, state):
     }
     notes = ['Read _observation_admission.measurement_feasibility on each frozen row. '
              'Use its row_id as evidence_row_id. Choose observations within the planned quotas.']
+    if any(row.get('source_options') for row in pending):
+        notes.append('source_options lists examples on these exact views. Use the certified values '
+                     'for the selected view or choose another verified binding.')
     if all('native_question' not in row.get('authoring_modes', ()) for row in pending):
         notes.append('Use authored mode. Omit native_question and provide question_spec for each row.')
     else:
@@ -1037,9 +1078,14 @@ def readiness_tasks(plan, state, *, documents=None):
             continue
         result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
         pending = scoped_step_tasks(step, result, plan, state, documents)
-        if step['uses'] == 'data.package' and not pending:
-            pending = _control_preflight(step, result, state, controls, control_files)
+        if step['uses'] == 'data.package' and not any(task['operation'] == 'supply_counterfactuals' for task in pending):
+            pending.extend(_control_preflight(step, result, state, controls, control_files))
         for task in pending:
+            if task['operation'] == 'supply_counterfactuals':
+                source = state.get('steps', {}).get(task['target_step'], {}).get('result') or {}
+                revision = (source.get('production_binding') or {}).get('revision')
+                if revision:
+                    task['scope']['binding_revision'] = revision
             if task.get('source_replacement'):
                 # The DSH projection preserves the completion envelope on resume.
                 task['completion']['source_replacement'] = task['source_replacement']
@@ -1050,6 +1096,16 @@ def readiness_tasks(plan, state, *, documents=None):
                     'repair_questions', 'author_questions', 'resolve_question_evidence', 'revise_execution_plan'):
                 _measurement_work(task, step, state)
                 _question_requirements(task, plan)
+                # Unfinished S4 rows can guide evidence selection, but cannot
+                # serve as stable targets for a write to question_quality_controls.
+                preview = result.get('counterfactual_preflight') or {}
+                if preview.get('frozen') is False and preview.get('issues'):
+                    task['completion']['control_preview'] = {
+                        row['template_id']: control_roles(row)[0] for row in preview['issues']}
+                    task['completion']['value'] = (
+                        'Where feasible, use distinct observations in the same scene lineage for '
+                        'control_preview. Submit controls by item ID only after S4 freezes the shard. '
+                        + task['completion'].get('value', ''))
         if pending and step['uses'] == 'templates.produce' and not result.get('question_collection'):
             from pipelines.benchmark.execution.native_draft import draft_source
 

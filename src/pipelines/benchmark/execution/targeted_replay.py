@@ -5,6 +5,7 @@ import json
 from capabilities import legacy_input as historic
 from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS, stage_of, STAGES
 from pipelines.benchmark.execution.bindings import binding_roots
+from pipelines.benchmark.execution.measurement_feasibility import requires_source_change
 from service_access.access_scope import current_access, workspace_path
 from storage.artifacts import read
 from storage.operation_outputs import logical_path, physical_path
@@ -482,7 +483,7 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         revisions[name] = revision
     if (operation in COLLECTION_OPERATIONS and not request.get('question_evidence')
             and any(row.get('check') == 'duplicate_observation'
-                    or (row.get('dependency') or {}).get('kind') in ('native_body_tracks', 'native_container_geometry')
+                    or requires_source_change(row.get('dependency') or {})
                     for row in findings)):
         # The old annotations refer to the invalidated S3 ledger.
         state.get('bindings', {}).get('question_evidence_by_step', {}).pop(question, None)

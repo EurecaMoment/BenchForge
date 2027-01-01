@@ -198,14 +198,18 @@ def _bind_route_inputs(template_id, parameters, spec):
     spec['context'] = [entry for entry in context if not entry.startswith(prefix)] + [line]
 
 
-def bind_frozen_public_query(template, parameters, spec):
+def bind_frozen_public_query(template, parameters, spec, *, render_rule=True):
     """Reapply executable public inputs after authoring or presentation-only edits."""
-    from capabilities.dataset_authoring.measurement_roles import validate_parameters, validate_public_roles
+    from capabilities.dataset_authoring.measurement_roles import (
+        bind_public_rule, validate_parameters, validate_public_roles,
+    )
 
     validate_parameters(template, parameters)
+    validate_public_roles(template, parameters, spec)
+    if render_rule:
+        bind_public_rule(template, parameters, spec)
     if 'operator_program' in template:
         return
-    validate_public_roles(template, parameters, spec)
     template_id = execution_template_id(template)
     if template_id == 'C24-T03':
         _bind_axis_threshold(parameters, spec)
@@ -386,6 +390,15 @@ def prepare_parameters(template, row, *, authored_options=False):
             _bind_count_radius(merged, spec)
         elif template_id in ('C53-T01', 'C53-T03'):
             _bind_route_inputs(template_id, merged, spec)
+        elif template_id == 'C68-T01' and spec.get('options') and 'candidates' not in merged:
+            # Only a new authoring pass may choose a roster. A later wording
+            # repair must retain it, even if an unselected ID was a distractor.
+            from capabilities.dataset_authoring.measurement_roles import public_candidate_id
+
+            options = spec['options']
+            if not isinstance(options, list):
+                raise ParameterError('candidates', 'List each public option as ID: label.')
+            merged['candidates'] = sorted(public_candidate_id(option) for option in options)
         elif template_id == 'C24-T03':
             from capabilities.dataset_authoring.stock_calibrated_views import bind_axis_candidates
 
@@ -396,7 +409,7 @@ def prepare_parameters(template, row, *, authored_options=False):
         row['question_spec'] = spec
         if 'provided_information' in row:
             row['provided_information'] = ['depth_map', 'Question lists the zero-based coordinates and IDs of every query pixel.']
-    bind_frozen_public_query(template, merged, spec)
+    bind_frozen_public_query(template, merged, spec, render_rule=authored_options)
     if 'operator_program' in template:
         from capabilities.task_catalog.template_program import matches_type
 

@@ -378,6 +378,25 @@ def matching_candidates(capture, left, right):
     return source, target, landmarks
 
 
+def matching_view_pair(capture):
+    """Find an overlapping pair without fixing the author's markers or display order."""
+    from itertools import combinations
+
+    for first, second in combinations(range(len(capture.media)), 2):
+        try:
+            left, right, landmarks = matching_candidates(capture, capture.view(first), capture.view(second))
+        except (ValueError, TypeError, IndexError, KeyError):
+            continue
+        if max(len(left), len(right)) >= 2:
+            order = (first, second) if len(left) >= 2 else (second, first)
+            return {'view_indices': list(order),
+                    'shared_landmarks': sorted(left.keys() & right.keys() & landmarks)[:8]}
+    raise EvidenceDependencyError(
+        'Bind a view pair with two eligible source markers and a shared visible landmark '
+        'beyond room surfaces and fragments, or collect overlapping views.',
+        'shared_visible_landmark', checked_views=len(capture.media))
+
+
 def correspondence_edges(capture, parameters):
     """Mark only visible pixels. Never encode correspondence by color or by ordering."""
     left, source = _marked_objects(capture, parameters['viewA'])

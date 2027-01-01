@@ -400,7 +400,7 @@ def input_role(row, reference):
     index = reference.get('index', -1)
     if type(index) is not int or index < 0 or index >= len(files):
         raise ValueError('Assessment input reference is outside its declared source list')
-    filename = PurePosixPath(str(files[index]).replace('\\\\', '/')).name
+    filename = PurePosixPath(str(files[index]).replace('\\', '/')).name
     representation = reference.get('representation')
     inferred = None
     if representation in ('sensor_table', 'sensor_files'):
@@ -758,7 +758,7 @@ def project_presentation(presentation, template_id, row):
                                                             *bound.get('context', ()),
                                                             *bound.get('conditions', ())])}
     excluded_filenames = {
-        PurePosixPath(str(_row_files(row, entry['source'])[entry['index']]).replace('\\\\', '/')).name
+        PurePosixPath(str(_row_files(row, entry['source'])[entry['index']]).replace('\\', '/')).name
         for entry in decisions if not entry['visible']
     }
     def keep_line(text):

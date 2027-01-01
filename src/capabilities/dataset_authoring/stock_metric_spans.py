@@ -3,6 +3,7 @@ import math
 import numpy as np
 
 from capabilities.data_acquisition.measurements.public_measurements import calibrated_intrinsics
+from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
 from capabilities.dataset_authoring.fixed_native import entity, transform
 from capabilities.dataset_authoring.native_primitives import certified_surface_box, visible
 from capabilities.dataset_authoring.stock_scene_variants import projection_tiles
@@ -25,6 +26,16 @@ def _extent(row, *, thickness):
     return bounds, axis, float(lengths[axis])
 
 
+def _distinct_targets(measured):
+    result = []
+    previous = -math.inf
+    for value, identifier in sorted(measured):
+        if value - previous > 1e-6:
+            result.append(identifier)
+            previous = value
+    return result
+
+
 def span_source_targets(template_id, entities):
     """Find one stable representative for each measurably distinct span."""
     measured = []
@@ -35,13 +46,7 @@ def span_source_targets(template_id, entities):
             continue
         if template_id != 'C07-T03' or .002-1e-9 <= value <= .05+1e-9:
             measured.append((value, identifier))
-    result = []
-    previous = -math.inf
-    for value, identifier in sorted(measured):
-        if value - previous > 1e-6:
-            result.append(identifier)
-            previous = value
-    return result
+    return _distinct_targets(measured)
 
 
 def _measured_extent(capture, identifier, *, thickness):
@@ -88,13 +93,54 @@ def thickness_order(capture, p):
     return {'sequence': order}
 
 
+def _inverted(first, width_a, second, width_b):
+    return abs(first-second) > 1e-6 and (width_a-width_b) * (first-second) < 0
+
+
 def inverted_scale(capture, p):
     a, b = p['A'], p['B']
     first, width_a = _measured_extent(capture, a, thickness=False)
     second, width_b = _measured_extent(capture, b, thickness=False)
-    if abs(first-second) <= 1e-6 or (width_a-width_b) * (first-second) >= 0:
+    if not _inverted(first, width_a, second, width_b):
         raise ValueError('Actual and apparent longest dimensions must be strictly reversed')
     return {'choice_id': a if first > second else b}
+
+
+def span_view_targets(capture, program):
+    """Return an admissible example, checking every possible substitute for a hidden target."""
+    description, minimum = SPAN_SOURCE_DOMAINS[program]
+    entities = capture.entities()
+    domain = span_source_targets(program, entities)
+    if len(domain) < minimum:
+        raise EvidenceDependencyError(
+            f'This capture lacks {minimum} eligible measurement targets: {description}. '
+            'Use a compatible accepted capture or another executable measurement.',
+            'native_entity_geometry', attribute=program, required=minimum, available=len(domain))
+    if not capture.media:
+        return domain[:8]
+    visible_spans = []
+    for identifier in entities:
+        try:
+            extent, width = _measured_extent(capture, identifier, thickness=program != 'C09-T03')
+        except (ValueError, KeyError, TypeError, IndexError):
+            continue
+        if program == 'C07-T03' and not .002-1e-9 <= extent <= .05+1e-9:
+            continue
+        if program == 'C09-T03':
+            for other, other_width, key in visible_spans:
+                if _inverted(extent, width, other, other_width):
+                    return sorted([key, identifier])
+            visible_spans.append((extent, width, identifier))
+        else:
+            visible_spans.append((extent, identifier))
+            distinct = _distinct_targets(visible_spans)
+            if len(distinct) >= minimum:
+                return sorted(distinct)
+    need = (' a strictly reversed apparent and physical ordering' if program == 'C09-T03'
+            else f' {minimum} distinct, fully visible board thicknesses')
+    raise EvidenceDependencyError(
+        'Choose a different calibrated first view with complete, unoccluded silhouettes and' + need + '.',
+        'public_view_binding', required=minimum, measurement=program, checked_views=1)
 
 
 PROGRAMS = {'C07-T03': board_thickness, 'C09-T02': thickness_order, 'C09-T03': inverted_scale}

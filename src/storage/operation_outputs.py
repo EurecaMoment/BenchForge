@@ -258,27 +258,7 @@ def publish_current(paths=None, *, trees=()):
         output.publish(paths, trees=trees)
 
 
-# Save recoverable run files in a private directory, reuse nested run contexts, and maintain the database as the state authority.
-@contextmanager
-def persistent_outputs(destination, config=None, *, kind='pipeline-runs'):
-    """Keep resumable run bytes private; PostgreSQL remains state authority."""
-    from service_access.access_scope import current_access, workspace_path
-    access = current_access()
-    if access is None:
-        yield Path(destination)
-        return
-    destination = logical_path(destination)
-    destination = workspace_path(destination, must_exist=False)
-    # Nested recipes belong to the already locked private run tree. Giving
-    # them an unrelated physical root would break parent stage-receipt reads
-    # and resumed output bindings after this nested context exits.
-    for active in reversed(_persistent.get()):
-        if destination.is_relative_to(active.destination):
-            directory = active.directory / destination.relative_to(active.destination)
-            from storage.execution_lock import exclusive_run
-            with exclusive_run(directory):
-                yield directory
-            return
+def _persistent_directory(access, destination, config, kind):
     configured = (config or {}).get('artifacts') or os.environ.get('BENCHFORGE_ARTIFACTS')
     if not configured:
         raise ValueError('Scoped pipeline execution requires the service artifacts directory')
@@ -292,6 +272,52 @@ def persistent_outputs(destination, config=None, *, kind='pipeline-runs'):
     if kind == 'native-requests':
         parent_identity = hashlib.sha256(str(destination.parent).encode()).hexdigest()
         directory = authority / kind / parent_identity / destination.name
+    return directory
+
+
+@contextmanager
+def persistent_run_view(destination, config=None):
+    """Resolve committed receipts against the writer's files without locking or publishing."""
+    from service_access.access_scope import current_access, workspace_path
+
+    access = current_access()
+    if access is None:
+        yield Path(destination)
+        return
+    destination = workspace_path(logical_path(destination), must_exist=False)
+    for active in reversed(_persistent.get()):
+        if destination.is_relative_to(active.destination):
+            yield active.directory / destination.relative_to(active.destination)
+            return
+    directory = _persistent_directory(access, destination, config, 'pipeline-runs')
+    view = OperationOutputs(access.root_path, destination, directory, None)
+    token = _persistent.set((*_persistent.get(), view))
+    try:
+        yield directory
+    finally:
+        _persistent.reset(token)
+
+
+@contextmanager
+def persistent_outputs(destination, config=None, *, kind='pipeline-runs'):
+    """Keep resumable run bytes private; PostgreSQL remains state authority."""
+    from service_access.access_scope import current_access, workspace_path
+    access = current_access()
+    if access is None:
+        yield Path(destination)
+        return
+    destination = workspace_path(logical_path(destination), must_exist=False)
+    # Nested recipes belong to the already locked private run tree. Giving
+    # them an unrelated physical root would break parent stage-receipt reads
+    # and resumed output bindings after this nested context exits.
+    for active in reversed(_persistent.get()):
+        if destination.is_relative_to(active.destination):
+            directory = active.directory / destination.relative_to(active.destination)
+            from storage.execution_lock import exclusive_run
+            with exclusive_run(directory):
+                yield directory
+            return
+    directory = _persistent_directory(access, destination, config, kind)
     directory.mkdir(parents=True, exist_ok=True)
     from storage.execution_lock import exclusive_run
     with exclusive_run(directory), open_directory(access.root_path, destination, create=True) as descriptor:

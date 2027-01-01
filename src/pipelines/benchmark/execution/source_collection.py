@@ -27,7 +27,6 @@ from capabilities.dataset_authoring.stock_object_views import (
     PROGRAMS as OBJECT_PROGRAMS, QUERY_CHECKS,
     semantic_part_targets,
 )
-from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_source_targets
 from capabilities.dataset_authoring.stock_visibility_variants import CONTAINER_PROGRAMS, require_container_source
 from capabilities.scene_authoring.contracts.layout_identity import receipt_layout
 from capabilities.scene_library.source_policy import check_source
@@ -44,7 +43,8 @@ from pipelines.benchmark.execution.camera_pairs import (
 )
 from pipelines.benchmark.execution.capture_index import capture_observation, collection_capture_origin, frame_keys
 from pipelines.benchmark.execution.measurement_feasibility import (
-    evidence_id, measurement_feasibility, measurement_requirements, measurement_summary,
+    evidence_id, measurement_feasibility, measurement_requirements, measurement_summary, probe_measurement_source,
+    requires_source_change,
 )
 from service_access.access_scope import current_access, workspace_path
 from service_access.production_receipts import SceneReceipts, production_fields, retained_references
@@ -100,19 +100,12 @@ def _capture(record, base, receipt):
 
 def _preflight_declared_query(record, template, base, receipt, *, admission=None):
     """Check complete requests for deterministic truth before spending on question writing."""
-    dependencies = set()
     from capabilities.task_catalog.execution_support import STATIC_INSTANCE_FAMILIES, execution_template_id
-    from capabilities.task_catalog.measurement_roles import measurement_roles
-    from capabilities.dataset_authoring.measurement_roles import solid_box_targets, validate_parameters
+    from capabilities.dataset_authoring.measurement_roles import validate_parameters
 
-    roles = measurement_roles(template)
     validate_parameters(template, record.get('parameters', record.get('params')))
-    if roles.get('solid_boxes') and receipt.get('source_directory'):
-        capture = _capture(record, base, receipt)
-        available = solid_box_targets(capture, roles['solid_boxes'], record.get('parameters') or {})
-        dependencies.update(capture.dependencies)
-        if admission is not None:
-            admission['eligible_target_ids'] = available
+    base_id = execution_template_id(template)
+    dependencies = probe_measurement_source(record, template, base, receipt, admission)
 
     family = STATIC_INSTANCE_FAMILIES.get(template['id'])
     if (family and not record.get('parameters') and len(record.get('media', ())) == 1
@@ -146,7 +139,6 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
             raise ValueError('This query needs a scene revision with service-certified flattened geometry. '
                              'Select a compatible revision or capture the missing geometry on an authorized scene.')
         dependencies.update((evidence, geometry))
-    base_id = execution_template_id(template)
     from capabilities.task_catalog.execution_support import BODY_TRACK_MINIMUM
 
     if (base_id in BODY_TRACK_MINIMUM and 'operator_program' not in template
@@ -195,14 +187,6 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
     if base_id in CONTAINER_PROGRAMS and 'operator_program' not in template and receipt.get('source_directory'):
         capture = _capture(record, base, receipt)
         require_container_source(base_id, capture.entities())
-        dependencies.update(capture.dependencies)
-    if (base_id in SPAN_SOURCE_DOMAINS and 'operator_program' not in template
-            and receipt.get('source_directory')):
-        capture = _capture(record, base, receipt)
-        description, minimum = SPAN_SOURCE_DOMAINS[base_id]
-        if len(span_source_targets(base_id, capture.entities())) < minimum:
-            raise ValueError(f'This capture lacks {minimum} eligible measurement targets: {description}. '
-                             'Use a compatible accepted capture or another executable measurement.')
         dependencies.update(capture.dependencies)
     parameters = record.get('parameters')
     origin = record['provenance']
@@ -771,7 +755,7 @@ def closed_attribute_shortage(environment, findings, shortfall):
     for issue in findings:
         dep = issue.get('dependency') or {}
         tid = issue.get('template_id')
-        if (shortfall.get(tid) and dep.get('kind') in ('native_scene_geometry', 'native_container_geometry')
+        if (shortfall.get(tid) and requires_source_change(dep)
                 and dep.get('attribute') and dep.get('source_count') == 0 and dep.get('unverified') == 0):
             missing[tid] = dep['attribute']
     return missing
@@ -1052,7 +1036,8 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 dependencies.add(episode['path'])
             row_versions = {str(Path(path).resolve()): file_version(path) for path in dependencies}
             proof = measurement_feasibility(query, required, replayed=admission.get('oracle_replayed', False),
-                                            query_revision=admission.pop('query_revision', None))
+                                            query_revision=admission.pop('query_revision', None),
+                                            options=admission.pop('source_options', None))
             record['_observation_admission'] = {'schema': OBSERVATION_COLLECTION,
                 'accepted_source_verified': True, 'public_files_verified': True,
                 'evidence_id': reusable_observation['evidence_id'], 'measurement_feasibility': proof,
@@ -1114,16 +1099,23 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                 issue['certified_observation'] = reusable_observation
             if isinstance(error, EvidenceDependencyError):
                 issue['dependency'] = error.dependency
+                if requires_source_change(error.dependency):
+                    issue.update(owner_stage='S3', recovery='replace_collection_evidence')
             if isinstance(error, ParameterError):
                 issue.update(field=error.field, next=error.expected)
             if (check == 'query_truth_feasibility' and isinstance(error, EvidenceDependencyError)
-                    and error.dependency.get('kind') in ('native_scene_geometry', 'native_container_geometry')):
+                    and error.dependency.get('kind') in ('native_scene_geometry', 'native_container_geometry',
+                                                        'native_entity_geometry')
+                    and requires_source_change(error.dependency)):
                 from capabilities.task_catalog.execution_support import execution_template_id
                 from pipelines.benchmark.design.item_supply import _target_values
 
                 kind = error.dependency['kind']
                 attribute = error.dependency.get('attribute') or SEMANTIC_ATTRIBUTES.get(execution_template_id(template))
-                key = kind, attribute
+                if error.dependency.get('geometry') == 'world_axis_aligned_box':
+                    attribute = 'axis_aligned_solid_box'
+                minimum = error.dependency.get('required', 1)
+                key = kind, attribute, minimum
                 if key not in geometry_sources:
                     examples = []
                     unknown = 0
@@ -1134,14 +1126,14 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
                             targets = _target_values(scene, attribute)
                             if targets is None:
                                 unknown += 1
-                            if not targets:
+                            if not targets or len(targets) < minimum:
                                 continue
                         examples.append({'task_id': scene['task_id'], 'revision': scene['revision']})
                     geometry_sources[key] = {'kind': kind, 'source_count': len(examples),
                                              'examples': examples[:3]}
                     if attribute:
                         geometry_sources[key].update(attribute=attribute, unverified=unknown)
-                issue['dependency'] = geometry_sources[key]
+                issue['dependency'] = {**error.dependency, **geometry_sources[key]}
             diagnostics.append(issue)
     witness = None
     coverage_rows = {}

@@ -195,6 +195,7 @@ export async function apply(ctx, config) {
     },
     canDrive: agent => !dispatchPaused() && !control.isClosed(agent),
     onRecoveryQuiet: agent => refill(agent),
+    canReassign: agent => autonomous(agent.id),
     onRecoveryExhausted: agent => {if (autonomous(agent.id)) void control.stop(agent, 'recovery_no_verified_progress');},
     onRecoveryUnclaimed: (agent,view) => {
       if (autonomous(agent.id)) void control.stop(agent, 'recovery_unclaimed', view.decision.recovery_work);
@@ -680,6 +681,7 @@ export async function apply(ctx, config) {
     if (dispatchPaused() || control.isClosed(agent)) return;
     await production.resume(agent);
     refill(agent);
+    if (agent.status === 'idle') recoverTurn(agent);
   });
   ctx.on('ready',()=>{if (!dispatchPaused()) production.start();});
   for(const agent of ctx.agents.list()) {

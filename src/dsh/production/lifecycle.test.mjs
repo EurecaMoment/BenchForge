@@ -4,6 +4,7 @@ import test from 'node:test';
 import {createProductionLifecycle, deferRecoveryQuestion, recoveryInstruction} from './lifecycle.mjs';
 import {createWorkbenchState} from '../../ui/workbench/state.js';
 import {productionProjection, recoveryAttemptKey} from './projection.mjs';
+import {compactReceipt} from '../host/python_tools.mjs';
 
 test('control recovery tracks outstanding item roles independently of row order', () => {
   const task = roles => ({
@@ -100,6 +101,13 @@ test('S1 evidence gap is actionable once per alternative and clears on revised v
   assert.equal(h.sent.length,1);
   assert.match(JSON.stringify(h.sent),/target_items=10/);
   assert.match(JSON.stringify(h.sent),/saved revisions/);
+  draft.evidence_work.actions.push({operation:'inspect_program_contract',tool:'benchforge_template_review',
+    arguments:{action:'guide'}});
+  h.event('user/message',h.agent.inbox.nextStep.shift());
+  h.receipt('benchforge_pipeline_plan',draft);
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.equal(h.sent.length,2);
+  assert.match(h.sent.at(-1).content[0].text,/needs admission/);
   h.receipt('benchforge_pipeline_plan',{state:'validated'});
   assert.equal(h.view().evidenceWork,undefined);
 });
@@ -669,7 +677,7 @@ test('equivalent released plan repairs preserve collection progress after the ac
     productionProjection.stateSchema.parse(replayed);
     assert.deepEqual(replayed.view,after);
     assert.equal(replayed.planReview.review_id,1);assert.equal(replayed.planReview.revision,9);
-    assert.equal(productionProjection.stateVersion,38);
+    assert.equal(productionProjection.stateVersion,39);
   }
 });
 
@@ -1950,6 +1958,45 @@ test('each unclaimed recovery gets a handoff after worker exit, then a single du
   assert.deepEqual(unresolved[0].tasks.map(task=>task.step),['second','third']);
 });
 
+test('an idle autonomous owner reclaims an expired handoff once across restore', async t => {
+  const closed = [];
+  const h = harness(undefined, undefined, {maxStopsWithoutProgress:1, maxStopRecoveries:2,
+    canReassign:()=>true, onRecoveryUnclaimed:()=>closed.push(true), onError:()=>{}});
+  let runtime = h.create();
+  h.plan();
+  h.agent.status='idle';
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S3',run:'/workspace/run',
+    decision:{schema:'benchforge.decision/v2',state_rev:4,next_action:'dispatch_recovery',due_at:null,
+      certified:0,authored:0,delivered:0,target:3,issues:{},quantity_status:'unmet',
+      recovery_work:{revision:1,progress:[0,0,0],tasks:[{
+        id:'gap',step:'collect',operation:'collect_evidence',target_step:'collect',checks:[],scope:{},
+        completion:{tool:'benchforge_pipeline_run',binding:'evidence_by_step',step:'collect'},
+      }]}}});
+  const receive = () => h.event('user/message',h.agent.inbox.nextTurn.shift());
+  const check = () => {
+    runtime.resumeRecovery(h.agent);
+    h.timers.shift().fn();
+  };
+  runtime.resumeRecovery(h.agent);
+  receive();
+  check();
+  receive();
+  await runtime.dispose();
+  runtime=h.create();
+  t.after(()=>runtime.dispose());
+  check();
+  assert.equal(h.agent.inbox.nextTurn.length,0);
+  h.setTime(190001);
+  h.timers.shift().fn();
+  h.timers.shift().fn();
+  assert.match(h.agent.inbox.nextTurn[0].content[0].text,/previous handoff/);
+  receive();
+  h.setTime(290000);
+  check();
+  assert.equal(closed.length,1);
+  assert.equal(h.sent.length,3);
+});
+
 test('a rejected or unrelated replay cannot exhaust a different repair target', t => {
   const h=harness(), runtime=h.create();
   t.after(()=>runtime.dispose());
@@ -2013,6 +2060,44 @@ test('only net new production coverage renews the idle deadline', () => {
   assert.equal(h.view().productionProgress.at,100004);
   report(5,153,141);
   assert.equal(h.view().productionProgress.at,100005);
+});
+
+test('spilled receipts keep recovery handles and only fresh, bound gains renew production', () => {
+  const h = harness();
+  h.event('turn/start',{turn:1});
+  h.event('user/message',{source:{kind:'user'},content:[{type:'text',text:[
+    'Please run a BenchForge dataset production task, with the selected scenes.',
+    'production_action=new','execution_mode=production;quantity_contract=minimum.',
+  ].join('\n')}]});
+  h.receipt('benchforge_pipeline_plan',{state:'planned',plan:'/workspace/plan.json',
+    production_contract:'benchforge.production-stages/v1'});
+  const run = '/workspace/run';
+  const task = {id:'repair',task_id:'exact',step:'questions',target_step:'questions',operation:'repair_questions',
+    scope:{items:['q']},checks:['visibility'],completion:{tool:'benchforge_pipeline_run',binding:'item_repairs',step:'questions'}};
+  function spill(name,rev,coverage,path=run) {
+    h.setTime(101000+rev);
+    const receipt = compactReceipt({schema:'benchforge.pipeline-state/v1',run:path,source_plan:h.view().plan,
+      production_contract:'benchforge.production-stages/v1',state:'needs_evidence',stage:'S4',
+      decision:{schema:'benchforge.decision/v2',state_rev:rev,contract_rev:2,target:10,
+        certified:coverage,certified_coverage:coverage,authored:1,delivered:0,
+        next_action:'dispatch_recovery',due_at:null,issues:{questions:{issue:'visibility',rows:'x'.repeat(500000)}},
+        quantity_status:'unmet',recovery_work:{revision:1,progress:[coverage,1,0],tasks:[task]}}});
+    assert.ok(JSON.stringify(receipt).length<3000);
+    const callId = 'spill-'+rev;
+    h.event('tool/call',{name,callId,arguments:'{}'});
+    h.event('tool/result',{meta:{benchforgeReceipt:receipt},
+      message:{source:{callId},content:[{type:'text',text:'truncated...'}]}});
+  }
+  spill('benchforge_pipeline_run',10,2);
+  assert.equal(h.view().productionProgress.at,101010);
+  assert.deepEqual(h.view().decision.recovery_work.tasks,[task]);
+  spill('benchforge_pipeline_status',11,3);
+  spill('benchforge_pipeline_run',9,10);
+  spill('benchforge_pipeline_status',12,8,'/workspace/different');
+  spill('benchforge_pipeline_run',13,3);
+  assert.deepEqual(h.view().productionProgress,{at:101011,counts:[3,1,1,0,0]});
+  assert.equal(h.view().decision.state_rev,13);
+  assert.equal(h.view().run,run);
 });
 
 test('an archived S3 receipt refreshes capabilities once on resumed goal work', async t => {

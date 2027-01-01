@@ -234,6 +234,7 @@ def _review_item(root, question, omitted, *, _signed_text=None):
             'attachments': [file for i, file in enumerate(files) if i != omitted],
             **({'output_kind': 'world_result'} if question.get('output_kind') == 'world_result' else {}),
             'output_schema': question.get('output_schema'),
+            **({'answer_conventions': question['answer_conventions']} if 'answer_conventions' in question else {}),
             'provided_information': question.get('provided_information'),
             'reference_frame': question.get('reference_frame'),
             'history_access_mode': question.get('history_access_mode'),
@@ -473,7 +474,8 @@ def valid_finding(issue):
 
 
 def finding_targets(item):
-    return {key for key in ('question', 'provided_information', 'reference_frame', 'interaction', 'output_schema')
+    return {key for key in ('question', 'provided_information', 'reference_frame', 'interaction', 'output_schema',
+                            'answer_conventions')
             if item.get(key)} | {
         f'{key}.{index}' for key in ('attachments', 'options', 'provided_information')
         if isinstance(item.get(key), list) for index in range(len(item[key]))
@@ -578,6 +580,32 @@ def review_score(authority, answer, template, config=None):
 def review_agrees(authority, answer, template, config=None):
     result = review_score(authority, answer, template, config)
     return result.get('srl', result['success'])
+
+
+def check_blind_response(authority, proof, template, config=None):
+    """Keep a malformed independent response separate from an incorrect solution."""
+    response = proof['result']
+    if response['status'] == 'answerable':
+        result = review_score(authority, response['answer'], template, config)
+        if result.get('srl', result['success']):
+            return
+        if result.get('format_error'):
+            fields = result.get('format_error_fields') or ['answer']
+            exhausted = int(proof.get('attempt', 1)) >= 3
+            action = ('Clarify the requested answer format with item_repairs and obtain a new blind review.'
+                      if exhausted else 'Recheck this packet independently using the declared answer conventions.')
+            raise QualityWorkRequired(
+                'answer_instructions' if exhausted else 'independent_review', [] if exhausted else ['full'],
+                'Blind answer format mismatch in ' + ', '.join(fields) + '. ' + action, format_fields=fields)
+    raise QualityWorkRequired(
+        'blind_answer_disagreement', [],
+        'Inspect the existing sealed response and cited evidence against this exact public packet. '
+        'Repair wording in place if the public evidence is unchanged. For a corrected evidence binding '
+        'or answer contract, replay its S4 shard with bindings.replay_deficient_step and the revised '
+        'question_evidence ledger against the same admitted S3 observations. '
+        'The repaired public packet must pass replay and independent review before delivery. '
+        'Keep the explanation of any review decision in the private repair record.',
+    )
 
 
 class ReviewFormatError(ValueError):
@@ -1159,16 +1187,7 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
             from capabilities.dataset_authoring.retained_interaction import execution_dependencies
 
             dependencies.update(execution_dependencies(config, answer['answer']['execution_id']))
-        if answer['status'] != 'answerable' or not agrees(answer['answer']):
-            raise QualityWorkRequired(
-                'blind_answer_disagreement', [],
-                'Inspect the existing sealed response and cited evidence against this exact public packet. '
-                'Repair wording in place if the public evidence is unchanged. For a corrected evidence binding '
-                'or answer contract, replay its S4 shard with bindings.replay_deficient_step and the revised '
-                'question_evidence ledger against the same admitted S3 observations. '
-                'The repaired public packet must pass replay and independent review before delivery. '
-                'Keep the explanation of any review decision in the private repair record.',
-            )
+        check_blind_response(authority, full, template, config)
         essential = [index for index, proof in enumerate(omissions)
                      if proof['result']['status'] == 'underdetermined']
         access = current_access()
@@ -1200,10 +1219,12 @@ def item_origins(authority, pair):
 
 
 class QualityWorkRequired(ValueError):
-    def __init__(self, check, required, detail=None, *, findings=None, recovery=None, verified_roles=()):
+    def __init__(self, check, required, detail=None, *, findings=None, recovery=None, verified_roles=(),
+                 format_fields=()):
         self.check, self.required = check, required
         self.findings, self.recovery = findings, recovery
         self.verified_roles = list(verified_roles)
+        self.format_fields = list(format_fields)
         super().__init__(detail or f'{check}: {required}')
 
 
@@ -1268,7 +1289,10 @@ def control_preserves(gold, template, variant, config):
 
         return world_preserves(gold, template, variant['world_intervention'])
     if not template['protocol']['interaction_required']:
-        return review_agrees(gold, variant['oracle'], template, config)
+        result = review_score(gold, variant['oracle'], template, config)
+        if result.get('format_error'):
+            raise ValueError('Control must preserve the measurement format. ' + result['format_error_detail'])
+        return result.get('srl', result['success'])
     actions = gold['quality_input']['record']['provenance']['derivation']['actions']
     variant_gold = {**gold, 'parameters': variant['parameters'],
                     'source_provenance': variant['source_provenance'],
@@ -1384,18 +1408,56 @@ def check_control_trial(gold, template, pair, bases, projections, *, receipts, p
                                receipts=receipts, policy=policy, config=config, authored=authored)
 
 
+def _control_targets(questions, answers, variants):
+    groups = defaultdict(list)
+    for row in questions:
+        groups[row['template_id']].append(row['item_id'])
+    return {tid: target for tid, items in groups.items()
+            if (target := _control_sample(tid, sorted(items), answers, variants, variants)[0]) is not None}
+
+
 @with_replay_cache
-def preflight_counterfactuals(questions, answers, templates, receipts, policy, config):
+def preflight_counterfactuals(questions, answers, templates, receipts, policy, config, *, sibling_pool=None):
+    """Retain successful local draws. Consult earlier shards only for open templates."""
+    result = _preflight_pool(questions, answers, templates, receipts, policy, config)
+    if not sibling_pool or not result['issues']:
+        return result
+    siblings = sibling_pool({row['template_id'] for row in result['issues']})
+    if not siblings:
+        return result
+    shared = {row['template_id'] for row in siblings['questions']}
+    anchors = [row for row in questions if row['template_id'] in shared]
+    extended = _preflight_pool(anchors, {**siblings['answers'], **answers}, templates, receipts, policy,
+                               config, siblings['questions'])
+    # Switch a target only on additional verified roles. No control pair mixes
+    # interventions from two different baseline questions.
+    for tid, item in extended['targets'].items():
+        old = result['targets'][tid]
+        if item not in extended['pairs'] and (old in result['partials'] or item not in extended['partials']):
+            continue
+        result['targets'][tid] = item
+        for key in ('pairs', 'partials', 'projections', 'source_items'):
+            result[key].pop(old, None)
+            if item in extended[key]:
+                result[key][item] = extended[key][item]
+        result['issues'] = [row for row in result['issues'] if row['template_id'] != tid]
+        result['issues'].extend(row for row in extended['issues'] if row['template_id'] == tid)
+    return result
+
+
+def _preflight_pool(questions, answers, templates, receipts, policy, config, sibling_questions=()):
     """Record only pairs that meet the publication checks on certified S4 evidence."""
     projections = {}
     replay_trial = partial(try_projected_answer, receipts=receipts, policy=policy, config=config)
     pairs = question_controls(questions, answers, templates, projections=projections,
+                              candidate_questions=sibling_questions,
+                              partial_targets=set(_control_targets(questions, answers, {}).values()),
                               replay_trial=replay_trial, receipt_for=partial(try_control_receipt, receipts))
-    groups = defaultdict(list)
-    for row in questions:
-        groups[row['template_id']].append(row['item_id'])
-    bases = {item: Path(gold['quality_input']['base']) for item, gold in answers.items() if gold.get('quality_input')}
-    proposed_pairs, rejected = {}, {}
+    # Ledger record IDs are local to their files. Resolve each selected object
+    # to its actual frozen S4 item before serializing or looking up its base.
+    origins = {id(gold['quality_input']['record']): item
+               for item, gold in answers.items() if gold.get('quality_input')}
+    proposed_pairs, rejected, partials, source_items = {}, {}, {}, {}
     for item, pair in list(pairs.items()):
         gold = answers[item]
         template = templates[gold['template_id']]
@@ -1403,33 +1465,35 @@ def preflight_counterfactuals(questions, answers, templates, receipts, policy, c
         original = gold['quality_input']['record']
         proposed = {**pair, **dict.fromkeys(planned, original)}
         proposed_pairs[item] = proposed
+        sources = {role: origins[id(record)] for role, record in proposed.items()}
         try:
             check_control_trial(gold, template, proposed,
-                                {role: bases.get(record.get('item_id'), bases[item]) for role, record in proposed.items()},
+                                {role: Path(answers[key]['quality_input']['base']) for role, key in sources.items()},
                                 planned, receipts=receipts, policy=policy, config=config)
         except QualityWorkRequired as error:
             rejected[item] = {'check': error.check, 'required': error.required, 'issue': str(error),
                               **({'verified_roles': error.verified_roles} if error.verified_roles else {})}
-            projections.pop(item, None)
+            if error.verified_roles:
+                partials[item] = {role: proposed[role] for role in error.verified_roles}
+                source_items[item] = {role: sources[role] for role in error.verified_roles}
+                projections[item] = {role: planned[role] for role in error.verified_roles if role in planned}
+            else:
+                projections.pop(item, None)
             del pairs[item]
         else:
             pairs[item] = proposed
-    issues, targets = [], {}
-    for tid, items in groups.items():
-        # S5 regenerates failed automatic trials. Keep the same provisional draw
-        # until a replayable sibling or a verified authored pair becomes available.
-        item, _ = _control_sample(tid, sorted(items), answers, proposed_pairs, proposed_pairs)
-        if item is None or item not in bases:
-            continue
-        targets[tid] = item
-        if item in pairs or (item not in rejected and 'operator_program' in templates[tid]):
+            source_items[item] = sources
+    issues = []
+    targets = _control_targets(questions, answers, proposed_pairs)
+    for tid, item in targets.items():
+        if item in pairs or not answers[item].get('quality_input'):
             continue
         issue = rejected.get(item) or {
             'check': 'template_controls', 'required': list(CONTROL_ROLES),
             'issue': 'No local replay pair. Check sibling evidence or supply source-bound controls.'}
         issues.append({'template_id': tid, 'item_id': item, 'owner_stage': 'S4', **issue})
     return {'schema': COUNTERFACTUAL_PREFLIGHT, 'pairs': pairs, 'projections': projections, 'issues': issues,
-            'policy': QUALITY_POLICY, 'targets': targets}
+            'policy': QUALITY_POLICY, 'targets': targets, 'partials': partials, 'source_items': source_items}
 
 
 @with_replay_cache
@@ -1438,11 +1502,24 @@ def control_inputs(root, questions, answers, templates, submitted, submitted_bas
                    control_issues=None, validate_trial=None, verified_roles=None):
     automatic = root / 'question_controls.json'
     stored = read(automatic) if automatic.is_file() else {}
+    partials = {}
     if stored.get('schema') == COUNTERFACTUAL_PREFLIGHT:
         variants = dict(stored['pairs'])
+        partials = dict(stored.get('partials', {}))
+        # A sibling can be revised before publication. Discard stale proposals
+        # and rediscover controls from the current frozen pool in that case.
+        for item, roles in stored.get('source_items', {}).items():
+            pair = variants.get(item) or partials.get(item)
+            for role, source in roles.items():
+                frozen = answers.get(source, {}).get('quality_input')
+                if not frozen or pair[role] != frozen['record']:
+                    variants.pop(item, None)
+                    partials.pop(item, None)
+                    break
+                pair[role] = frozen['record']
         if projections is not None:
             projections.update({item: {role: tuple(values) for role, values in pair.items()}
-                                for item, pair in stored['projections'].items()})
+                                for item, pair in stored['projections'].items() if item in variants or item in partials})
     else:
         variants = dict(stored)
     sources = defaultdict(list)
@@ -1454,27 +1531,42 @@ def control_inputs(root, questions, answers, templates, submitted, submitted_bas
     bases = {}
 
     def base_for(record):
-        return next((Path(source['base']) for source in sources[record.get('item_id')]
-                     if source['record'] == record), root)
+        candidates = sources[record.get('item_id')]
+        for source in candidates:
+            if record is source['record']:
+                return Path(source['base'])
+        return next((Path(source['base']) for source in candidates if source['record'] == record), root)
 
     covered = {row['template_id'] for row in questions
                if valid_control_pair(variants.get(row['item_id']), row['template_id'])}
-    generated = question_controls(questions, answers, templates, covered=covered, projections=projections,
+    new_projections = {} if projections is not None else None
+    generated = question_controls(questions, answers, templates, covered=covered, projections=new_projections,
+                                  partial_targets=set(_control_targets(questions, answers, {}).values()) if validate_trial else (),
                                   candidate_questions=candidate_questions, replay_trial=replay_trial, receipt_for=receipt_for)
     for item, pair in generated.items():
-        projected = (projections or {}).get(item, {})
+        projected = (new_projections or {}).get(item, {})
         original = answers[item]['quality_input']['record']
-        variants[item] = {**pair, **dict.fromkeys(projected, original)}
+        proposed = {**pair, **dict.fromkeys(projected, original)}
+        if valid_control_pair(proposed, answers[item]['template_id']):
+            variants[item] = proposed
+            partials.pop(item, None)
+        elif item not in partials:
+            partials[item] = proposed
+        else:
+            continue
+        if projections is not None:
+            projections[item] = projected
     if review_variants is not None:
         review_variants.update(variants)
     local_items = {row['item_id'] for row in questions}
-    for item, pair in submitted.items():
+    for item in dict.fromkeys([*submitted, *partials]):
+        pair = submitted.get(item, {})
         if item not in answers or not isinstance(pair, dict) or (validate_trial and item not in local_items):
             continue
         gold = answers[item]
         template = templates.get(gold['template_id'])
-        merged = {**variants.get(item, {}), **pair}
-        if not pair or template is None:
+        merged = {**partials.get(item, {}), **variants.get(item, {}), **pair}
+        if not merged or template is None:
             continue
         complete = valid_control_pair(merged, gold['template_id'])
         if not complete:
@@ -1741,6 +1833,8 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                 declared_names = required_named_attachment_files(
                     question['question_presentation'], question.get('provided_information', ()))
                 binding = blake2b(json.dumps([QUALITY_POLICY, 'public-answer-instructions/v2',
+                                              *(['control-unit-consistency/v1'] if template['output_kind'] in (
+                                                  'numeric', 'vector3') else []),
                                               *(['public-label-options/v1'] if template['output_kind'] == 'label'
                                                 and (question['question_presentation'].get('options')
                                                      or execution_template_id(template) == 'C25-T01') else []),
@@ -1825,10 +1919,11 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                     ]
                 issues.append({'item_id': key, 'template_id': question['template_id'], 'check': error.check,
                                'required': error.required, 'issue': detail, **role_facts,
+                               **({'format_error_fields': error.format_fields} if error.format_fields else {}),
                                **({'review_receipts': receipt_names} if receipt_names else {}),
                                **({'findings': error.findings} if error.findings else {}),
                                **({'recovery': error.recovery} if error.recovery else {})})
-                if error.check == 'independent_review' and work[key]['control'] and variants.get(key) is None:
+                if error.check != 'template_controls' and work[key]['control'] and variants.get(key) is None:
                     # A missing blind packet and unavailable controls can be prepared concurrently.
                     verified = verified_roles.get(key, ())
                     missing = [role for role in CONTROL_ROLES if role not in verified]

@@ -39,7 +39,8 @@ export async function apply(ctx, config) {
     attachScopedQualityReviewQueue(ctx, config, review);
   ctx.tools.register(defineTool({
     name: 'benchforge_template_review',
-    description: 'Template authoring and independent review. Template status needs candidate_key and round. ' +
+    description: 'Template authoring and independent review. In operator programs each args entry is a single-key JSON object ' +
+      'such as {"role":"camera"} or {"step":"distance"}. Template status needs candidate_key and round. ' +
       'For delivery use quality_status alone to read the automatic review queue. ' +
       'Individual quality_start, quality_submit and quality_auto require dataset and item_id from S4.',
     parameters: {

@@ -447,7 +447,10 @@ def projected_controls(gold, template, replay_trial=None, receipt_for=None, view
             # The role is assigned from the independently replayed native truth.
             answer = replay_trial(gold, template, ('changed', field, value))
             if answer is not None:
-                role = 'invariant' if score(gold, answer, template)['success'] else 'changed'
+                result = score(gold, answer, template)
+                if result.get('format_error'):
+                    continue
+                role = 'invariant' if result['success'] else 'changed'
                 yield role, field, value
     yield from invariant_inputs({**record, 'parameters': gold['parameters']}, template)
     if tid == 'C72-T01':
@@ -466,7 +469,10 @@ def projected_controls(gold, template, replay_trial=None, receipt_for=None, view
                 continue
             try:
                 answer = program({**original, field: value})
-                preserved = score(gold, answer, template)['success']
+                result = score(gold, answer, template)
+                if result.get('format_error'):
+                    continue
+                preserved = result['success']
             except (ValueError, KeyError, TypeError, ArithmeticError):
                 continue
             if preserved == (role == 'invariant'):
@@ -699,7 +705,7 @@ class _ControlCandidates:
 
 
 def question_controls(questions, answers, templates, *, covered=(), projections=None, candidate_questions=(),
-                      replay_trial=None, receipt_for=None):
+                      replay_trial=None, receipt_for=None, partial_targets=()):
     """Use frozen items from the same template as reusable evidence."""
     local = {row['item_id'] for row in questions}
     groups = defaultdict(list)
@@ -745,7 +751,7 @@ def question_controls(questions, answers, templates, *, covered=(), projections=
             for candidate, _, source in candidates:
                 for view in calibrated_views(candidate['quality_input']['record']):
                     views[source[:2]][view] = None
-        hybrid = None
+        hybrid = partial = None
         for position, (gold, layout, identity) in enumerate(candidates):
             if gold['item_id'] not in local:
                 continue
@@ -769,7 +775,10 @@ def question_controls(questions, answers, templates, *, covered=(), projections=
                     if (not changed and identity[:2] == alternative[:2]
                             and identity[3:] == alternative[3:]):
                         continue
-                role = 'invariant' if score(gold, variant['answer'], template)['success'] else 'changed'
+                result = score(gold, variant['answer'], template)
+                if result.get('format_error'):
+                    continue
+                role = 'invariant' if result['success'] else 'changed'
                 if not changed and role == 'changed' and (
                         public_program or (identity[:2] == alternative[:2] and identity[4:6] == alternative[4:6])):
                     continue
@@ -778,7 +787,7 @@ def question_controls(questions, answers, templates, *, covered=(), projections=
                     break
             if len(pair) == 2:
                 controls[gold['item_id']] = pair
-                hybrid = None
+                hybrid = partial = None
                 break
             if projections is None or hybrid is not None:
                 continue
@@ -791,10 +800,14 @@ def question_controls(questions, answers, templates, *, covered=(), projections=
                 if len(pair) + len(choices) == 2:
                     hybrid = (gold['item_id'], pair, choices)
                     break
+            # Preserve a usable half only on the actual fallback draw. A later
+            # complete pair always takes precedence over a partial proposal.
+            if gold['item_id'] in partial_targets and (pair or choices):
+                partial = (gold['item_id'], pair, choices)
             if not mixed and hybrid is not None:
                 break
-        if hybrid is not None:
-            item, pair, choices = hybrid
+        if hybrid or partial:
+            item, pair, choices = hybrid or partial
             controls[item] = pair
             projections[item] = choices
     return controls

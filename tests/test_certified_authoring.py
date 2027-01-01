@@ -116,6 +116,73 @@ class CertifiedAuthoringTests(TestCase):
             publish_certified_rgbd(record, {'id': 'C01-T01'}, root, receipt, root / 'occluded', {})
             self.assertNotIn('marker_image', [ref.get('role') for ref in record['question_spec']['observation_inputs']])
 
+    def test_center_operands_reproduce_world_direction_and_distance_from_public_files(self):
+        import json
+        from capabilities.dataset_authoring.fixed_native import dominant_direction
+        from capabilities.dataset_authoring.measurement_publication import CENTER_RULE, CENTER_TABLE
+        from capabilities.dataset_authoring.production import repaired_question_spec
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            capture = root / 'capture'
+            capture.mkdir()
+            rgb = capture / 'view_0.png'
+            Image.new('RGB', (160, 96), 'gray').save(rgb)
+            write(capture / 'view_0.json', {
+                'frame_id': 'view_0', 'image': rgb.name, 'depth_kind': 'optical_axis_z_m',
+                'camera': {'K': [[96, 0, 80.5], [0, 96, 48.5], [0, 0, 1]],
+                           'pixel_center_offset_px': [.5, .5], 'matrix_layout': 'usd_row_vectors',
+                           'T_world_camera_usd': np.eye(4).tolist()},
+                'instance_info': {'idToLabels': {'1': '/World/Scene/Objects/desk',
+                                                 '2': '/World/Scene/Objects/seat'}}})
+            centers = {'desk': [-.51, 0, -2], 'seat': [.72, 0, -4]}
+            write(capture / 'evidence.json', {'entities': {
+                key: {'id': key, 'current_center': value} for key, value in centers.items()}})
+            np.save(capture / 'view_0_depth.npy', np.full((96, 160), 1.7, dtype=np.float32))
+            np.save(capture / 'view_0_valid.npy', np.ones((96, 160), bool))
+            instance = np.ones((96, 160), np.uint16)
+            instance[:, 80:] = 2
+            np.save(capture / 'view_0_instance.npy', instance)
+            receipt = {'source_directory': folder, 'artifacts': list(capture.iterdir())}
+            for tid in ('C01-T01', 'C24-T01', 'C32-T01'):
+                params = {'A': 'desk', 'B': 'seat'}
+                spec = {'stem': 'Compare J relative to K.', 'context': [], 'conditions': ['Use the centers.'],
+                        'response': 'Give the requested measurement.', 'media_labels': ['Figure 1'],
+                        'marker_labels': {'desk': 'J', 'seat': 'K'}, 'options': [], 'parameter_bindings': params}
+                record = {'parameters': params, 'media': [str(rgb)], 'question_spec': spec}
+                publish_certified_rgbd(record, {'id': tid}, root, receipt, root / tid, {})
+                public = record['question_spec']
+                table = next(line for line in public['context'] if line.startswith(CENTER_TABLE))
+                rows = json.loads(table.removeprefix(CENTER_TABLE))
+                files = {ref['role']: Path(record['assets'][ref['index']])
+                         for ref in public['observation_inputs'] if ref['source'] == 'assets'}
+                card = read(files['calibration'])
+                with Image.open(files['depth']) as raster:
+                    def delta(correct):
+                        points = []
+                        for label in ('J', 'K'):
+                            x, y, du, dv, dz = rows[label]
+                            u, v = [x + correct * du, y + correct * dv] + np.array(card['pixel_center_offset_px'])
+                            z = raster.getpixel((x, y)) + correct * dz
+                            points.append(z * np.linalg.solve(card['K'], [u, v, 1]))
+                        return points[0] - points[1]
+
+                    expected = np.subtract(centers['desk'], centers['seat'])
+                    self.assertAlmostEqual(np.linalg.norm(delta(True)), np.linalg.norm(expected))
+                    self.assertNotAlmostEqual(np.linalg.norm(delta(False)), np.linalg.norm(expected))
+                    if tid != 'C01-T01':
+                        axes = (('-X', '+X'), ('-Y', '+Y'), ('-Z', '+Z'))
+                        rotation = np.asarray(card['camera_rotation_to_world_3x3'])
+                        self.assertEqual(dominant_direction(rotation @ delta(False), axes), {'label': '-X'})
+                        self.assertEqual(dominant_direction(rotation @ delta(True), axes), {'label': '+Z'})
+                revised = repaired_question_spec(public, {'context': [], 'conditions': ['Revised wording.']})
+                self.assertIn(table, revised['context'])
+                self.assertIn(CENTER_RULE, revised['conditions'])
+                with self.assertRaisesRegex(ValueError, 'frozen pixel'):
+                    repaired_question_spec(public, {'context': [table + ' changed']})
+                with self.assertRaisesRegex(ValueError, 'Retain'):
+                    repaired_question_spec(public, {'observation_inputs': []})
+
     def test_native_depth_is_generated_for_the_same_rgb_with_no_answer_fields(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

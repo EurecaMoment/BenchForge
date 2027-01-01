@@ -58,6 +58,7 @@ class CollectionStageSeparationTests(TestCase):
 
     def test_visibility_view_roles_follow_the_certified_public_media_order(self):
         from capabilities.dataset_authoring.collection_recovery import prepare_parameters
+        from capabilities.dataset_authoring.measurement_roles import VISIBILITY_RULE
         from capabilities.task_catalog.benchmark import all_templates
 
         template = next(row for row in all_templates() if row['id'] == 'C28-T03')
@@ -72,8 +73,14 @@ class CollectionStageSeparationTests(TestCase):
         self.assertEqual(draft['parameters']['viewA'], 'view_4')
         self.assertEqual(draft['parameters']['viewB'], 'view_1')
         self.assertEqual(draft['question_spec']['parameter_bindings'], draft['parameters'])
-        self.assertEqual(len(draft['question_spec']['conditions']), 2)
+        conditions = [
+            'Use the reference image to identify the target.',
+            'For the answer labels, A is the first view and B is the second view.',
+            VISIBILITY_RULE,
+        ]
+        self.assertCountEqual(draft['question_spec']['conditions'], conditions)
         self.assertEqual(prepare_parameters(template, draft, authored_options=True), [])
+        self.assertCountEqual(draft['question_spec']['conditions'], conditions)
 
     def observation(self):
         row = deepcopy(self.fixture.record)

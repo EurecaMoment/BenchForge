@@ -32,3 +32,26 @@ def test_early_controls_parallel_to_independent_review_expire_at_package_receipt
     state['bindings'] = {}
     review.pop('review_preflight')
     assert not readiness_tasks(plan, state)
+
+
+def test_partial_controls_follow_the_frozen_binding_across_review_and_revision():
+    from pipelines.benchmark.execution.recovery_reference import work_reference
+
+    step = {'id': 'p', 'uses': 'data.package', 'arguments': {'dataset': '$q.dataset'}}
+    plan = {'steps': [step]}
+    issue = {'check': 'template_controls', 'item_id': 'base', 'required': ['changed'],
+             'verified_roles': ['invariant']}
+    binding = {'revision': 'one'}
+    source = {'item_ids': ['base'], 'production_binding': binding,
+              'counterfactual_preflight': {'issues': [issue]}}
+    state = {'run_path': 'run', 'steps': {'q': {'state': 'completed', 'result': source}}}
+    early, = readiness_tasks(plan, state)
+    assert early['scope']['verified_controls'] == {'base': ['invariant']}
+    prior = work_reference(state, early)
+    state['steps']['p'] = {'state': 'needs_input', 'result': {
+        'state': 'needs_input', 'quality_findings': [issue, {'check': 'independent_review', 'item_id': 'base'}]}}
+    confirmed, = readiness_tasks(plan, state)
+    assert work_reference(state, confirmed) == prior
+    binding['revision'] = 'two'
+    revised, = readiness_tasks(plan, state)
+    assert work_reference(state, revised) != prior

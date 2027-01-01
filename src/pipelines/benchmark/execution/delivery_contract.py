@@ -245,6 +245,29 @@ def quality_inputs(products):
     return questions, answers, templates, datasets
 
 
+def sibling_control_inputs(environment, source_step, template_ids):
+    """Offer only previously frozen evidence in this run to an S4 shard."""
+    from capabilities.dataset_authoring.item_bindings import BindingChanged, verify_binding
+
+    products = []
+    for name, allocation in environment.get('_allocations', {}).items():
+        if name == source_step or template_ids.isdisjoint(allocation):
+            continue
+        product = environment.get(name)
+        if not product or product.get('state') != 'completed' or not product.get('production_binding'):
+            continue
+        try:
+            verify_binding(product['dataset'], product['production_binding'], run=environment['_run_key'], step=name)
+        except (BindingChanged, OSError):
+            # The owning shard must be revalidated before it can supply a control.
+            continue
+        products.append(product)
+    if products:
+        questions, answers, _, _ = quality_inputs(products)
+        shared = [row for row in questions if row['template_id'] in template_ids]
+        return {'questions': shared, 'answers': {row['item_id']: answers[row['item_id']] for row in shared}}
+
+
 def early_blind_review_items(products, pending_templates, *, review_fraction, streaming=()):
     """Offer only full reviews guaranteed to belong to the final batch design."""
     from capabilities.evaluation.benchmark.delivery_quality import quality_work

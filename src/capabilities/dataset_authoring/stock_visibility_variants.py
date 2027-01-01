@@ -54,6 +54,19 @@ def contour_class(capture, p):
     return {'label': label}
 
 
+def eye_camera(capture, index):
+    """Share the accepted view's exact pose and projection with the author and the oracle."""
+    camera = capture.view(index)['camera']
+    matrix = transform(camera)
+    k = calibrated_intrinsics(camera['K'])
+    if not np.allclose(k[0, 1], 0):
+        raise ValueError('Horizontal field of view requires an unskewed pinhole camera')
+    with Image.open(capture.media[index]) as image:
+        width = image.width
+    hfov = math.degrees(math.atan(k[0, 2] / k[0, 0]) + math.atan((width-k[0, 2]) / k[0, 0]))
+    return {'position': matrix[3, :3].tolist(), 'heading': (-matrix[2, :3]).tolist(), 'hfov': hfov}
+
+
 def eye_visibility(capture, p):
     # The denominator is the sampled, in-frustum silhouette without occluders.
     # The numerator comes from the actual accepted instance image.
@@ -64,17 +77,15 @@ def eye_visibility(capture, p):
     threshold = observer['min_fraction'] if 'observer' in p else target['min_fraction']
     if type(threshold) not in (int, float) or not 0 <= threshold < 1:
         raise ValueError('Specify a visible fraction threshold in [0,1)')
-    camera = capture.view(index)['camera']
-    matrix = transform(camera)
     pixels = _pixels(capture, index, identifier)
-    k = calibrated_intrinsics(camera['K'])
-    if not np.allclose(k[0, 1], 0):
-        raise ValueError('Horizontal field of view requires an unskewed pinhole camera')
-    hfov = math.degrees(math.atan(k[0, 2] / k[0, 0]) + math.atan((pixels.shape[1]-k[0, 2]) / k[0, 0]))
-    for key, expected in (('position', matrix[3, :3]), ('heading', -matrix[2, :3]), ('hfov', hfov)):
+    for key, expected in eye_camera(capture, index).items():
         value = np.asarray(observer[key], dtype=float)
         if value.shape != np.shape(expected) or not np.allclose(value, expected, atol=1e-6, rtol=0):
-            raise ValueError('Observer position, heading and HFOV must match the accepted eye camera')
+            from capabilities.dataset_authoring.evidence_dependency import ParameterError
+
+            field = 'observer.' + key if 'observer' in p else key
+            raise ParameterError(field, 'Observer position, heading and HFOV must match the accepted eye camera. '
+                                 f'Use {expected} for media index {index}.')
     box = axis_aligned_solid_box(capture.entities()[identifier])
     projected = np.vstack(list(projection_tiles(capture, index, [box])))
     denominator = int(projected.sum())

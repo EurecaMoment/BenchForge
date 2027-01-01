@@ -1096,6 +1096,8 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                               if receipt and receipt.get('layout_id') else {}),
                            'question': question, 'question_presentation': presentation, 'media': media, 'assets': assets,
                            'output_kind': template['output_kind'], 'output_schema': template['output_schema'],
+                           **({'answer_conventions': {key: sample['oracle'][key] for key in ('unit', 'frame')}}
+                              if template['output_kind'] == 'vector3' else {}),
                            'reference_frame': sample['reference_frame'],
                            'history_access_mode': sample.get('history_access_mode'),
                            **({'interaction': interaction} if interaction is not None else {})})
@@ -1161,11 +1163,12 @@ def produce(args, directory, config=None, *, prepare_controls=None):
 
         question_groups = bind_question_groups(root, public, authority, templates, receipts, args)
     counterfactuals = None
-    if complete and collection is not None and prepare_controls and policy['execution_mode'] == 'production':
+    if public and collection is not None and prepare_controls and policy['execution_mode'] == 'production':
         counterfactuals = prepare_controls(
             public, {row['item_id']: row for row in authority}, templates, receipts, policy,
             args.get('_service_config'))
-        if counterfactuals['pairs']:
+        if complete:
+            # Only frozen item identities can be used as replay handles.
             write(root / 'question_controls.json', counterfactuals)
     report = {'requested': sum(counts.values()), 'accepted': len(public), 'shortfall': sum(counts.values())-len(public),
               'quantity_rules': options, 'quantity_status': quantity['quantity_status'],
@@ -1175,7 +1178,9 @@ def produce(args, directory, config=None, *, prepare_controls=None):
               'per_template': dict(usage), 'requested_per_template': dict(counts),
               'sft_items': len(public) if purpose == 'training' else 0,
               **({'question_groups': question_groups} if question_groups else {}),
-              **({'counterfactual_preflight': {'prepared_pairs': len(counterfactuals['pairs']),
+              **({'counterfactual_preflight': {'frozen': complete,
+                                               'prepared_pairs': len(counterfactuals['pairs']),
+                                               'targets': counterfactuals['targets'],
                                                'issues': counterfactuals['issues']}} if counterfactuals else {}),
               'public_asset_count': len(asset_copies),
               'training_bundle_eligible': purpose == 'training' and complete,
@@ -1539,6 +1544,10 @@ def package(args, directory, config=None, *, audit=None):
             raise ValueError('Public question and authority use different template or scoring contracts')
         answer = authority['answer']
         validate_answer(question, answer)
+        if 'answer_conventions' in question and (
+                question['output_kind'] != 'vector3'
+                or question['answer_conventions'] != {key: answer[key] for key in ('unit', 'frame')}):
+            raise ValueError('Public vector conventions differ from the frozen measurement')
         if receipts is None:
             validate_choice(question, answer, question['question_presentation'], parameters=authority.get('parameters'))
         if receipts:

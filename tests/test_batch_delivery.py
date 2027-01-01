@@ -198,6 +198,92 @@ class BatchDeliveryTests(TestCase):
         self.assertEqual({item for item, checks in work.items() if checks['review']}, {blind, omission})
         self.assertEqual([item for item, checks in work.items() if checks['ablation']], [omission])
 
+    def test_preflight_reuses_one_verified_role_and_rechecks_the_completed_pair(self):
+        template = next(row for row in all_templates() if row['id'] == 'C24-T01')
+        tid = template['id']
+        question = {'item_id': 'original', 'template_id': tid}
+        record = {**question, 'parameters': {'A': 'a', 'B': 'b', 'frame': 'world XYZ'},
+                  'question_spec': {'options': ['+X', '-X']},
+                  'provenance': {'task_id': 'scene', 'revision': 0, 'path': 'truth.json'}}
+        gold = {**question, 'answer': {'label': '+X'}, 'parameters': record['parameters'],
+                'quality_input': {'record': record, 'base': 'ledger'}}
+        missing = delivery_quality.QualityWorkRequired(
+            'template_controls', ['changed'], 'changed: supply a source-bound replay record.',
+            verified_roles=['invariant'])
+        with patch.object(delivery_quality, 'check_control_trial', side_effect=missing) as verify:
+            early = delivery_quality.preflight_counterfactuals(
+                [question], {'original': gold}, {tid: template}, None, {}, None)
+        self.assertEqual(verify.call_args.args[2], {'invariant': record})
+        self.assertEqual(early['pairs'], {})
+        self.assertEqual(early['partials']['original'], {'invariant': record})
+        self.assertEqual(early['issues'][0]['required'], ['changed'])
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(root / 'question_controls.json', early)
+            with patch.object(delivery_quality, 'check_control_trial', side_effect=missing) as verify:
+                verified = {}
+                variants, _ = delivery_quality.control_inputs(
+                    root, [question], {'original': gold}, {tid: template}, {}, {},
+                    projections={}, validate_trial=verify, verified_roles=verified)
+                self.assertEqual(variants, {})
+                self.assertEqual(verified, {'original': ['invariant']})
+            repaired = {**record, 'item_id': 'variant', 'parameters': {'A': 'c', 'B': 'b'}}
+            with patch.object(delivery_quality, 'check_control_trial') as verify:
+                variants, bases = delivery_quality.control_inputs(
+                    root, [question], {'original': gold}, {tid: template},
+                    {'original': {'changed': repaired}}, {}, projections={}, validate_trial=verify)
+                self.assertEqual(variants['original'], {'invariant': record, 'changed': repaired})
+                self.assertEqual(bases['original'], {'changed': root, 'invariant': Path('ledger')})
+                self.assertEqual(verify.call_args.args[2], variants['original'])
+                self.assertEqual(verify.call_args.args[4]['invariant'][1], 'option_order')
+                self.assertEqual(set(verify.call_args.kwargs['authored']), {'changed'})
+
+    def test_preflight_sibling_bindings_reject_source_drift_and_cross_run_reuse(self):
+        from capabilities.dataset_authoring.item_bindings import record_binding
+        from pipelines.benchmark.execution.delivery_contract import sibling_control_inputs
+
+        template = next(row for row in all_templates() if row['id'] == 'C24-T01')
+        tid = template['id']
+
+        def row(item, label):
+            question = {'item_id': item, 'template_id': tid}
+            # Shared ledger-local IDs must not cause base directory confusion.
+            record = {**question, 'item_id': 'local_0', 'parameters': {'A': item, 'B': 'b'},
+                      'question_spec': {'options': ['+X', '-X']},
+                      'provenance': {'task_id': 'scene', 'revision': 1, 'path': 'truth.json'}}
+            return question, {**question, 'answer': {'label': label}, 'parameters': record['parameters'],
+                              'quality_input': {'record': record, 'base': item}, 'source': 'truth.json'}
+
+        primary, gold = row('primary', '+X')
+        alternate, other = row('sibling', '-X')
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            shard = root / 'shard'
+            shard.mkdir()
+            jsonl(shard / 'questions.jsonl', [alternate])
+            jsonl(shard / 'authority.jsonl', [other])
+            write(shard / 'protocols.json', {'templates': [template]})
+            for filename in ('truth.json', 'sft.jsonl', 'quality_report.json'):
+                write(shard / filename, {})
+            receipt = record_binding(shard, {'run': 'this', 'step': 'sibling'}, {})
+            environment = {'_run_key': 'this', '_allocations': {'sibling': {tid: 1}},
+                           'sibling': {'state': 'completed', 'dataset': str(shard),
+                                       'production_binding': receipt}}
+            self.assertIsNone(sibling_control_inputs({**environment, '_run_key': 'other'}, 'local', {tid}))
+            siblings = sibling_control_inputs(environment, 'local', {tid})
+            gap = delivery_quality.QualityWorkRequired('template_controls', ['changed'], verified_roles=['invariant'])
+            with patch.object(delivery_quality, 'check_control_trial', side_effect=[gap, None]) as verify:
+                early = delivery_quality.preflight_counterfactuals(
+                    [primary], {'primary': gold}, {tid: template}, None, {}, None, sibling_pool=lambda _: siblings)
+            self.assertEqual(verify.call_args.args[3], {'changed': Path('sibling'), 'invariant': Path('primary')})
+            self.assertEqual(early['issues'], [])
+            write(root / 'question_controls.json', early)
+            variants, _ = delivery_quality.control_inputs(
+                root, [primary], {'primary': gold}, {tid: template}, {}, {}, projections={})
+            self.assertEqual(variants, {})
+            write(shard / 'truth.json', {'changed': True})
+            self.assertIsNone(sibling_control_inputs(environment, 'local', {tid}))
+
     def test_frozen_target_intervention_changes_only_the_named_selector(self):
         from capabilities.dataset_authoring import fixed_geometry
 
