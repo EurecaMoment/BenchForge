@@ -436,7 +436,7 @@ def stage_partial_rows(plan, state, step, documents, workspace, path, *, recover
     return str(_merge_rows(ordered, {}, source, workspace))
 
 
-def stage_replay_rows(state, step, documents, workspace, replacement, issues=None):
+def stage_replay_rows(state, step, documents, workspace, replacement, issues=None, *, quality_items=None):
     """Bind a revision to an archived, completed question collection.
 
     A retained row counts only toward work in progress. Completion still
@@ -448,6 +448,8 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
         product = receipt.get('step_receipt', {}).get('result') or {}
         source = prior['source']
         flagged = set(prior['flagged'])
+        if prior.get('quality_replay'):
+            quality_items = prior['authorized_items']
     else:
         product = state['steps'][step].get('result') or {}
         source = _original_input(state, step)
@@ -455,7 +457,7 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
     reference = product.get('question_collection')
     path = Path(replacement)
     if (not source or not reference or not product.get('dataset')
-            or state.get('bindings', {}).get('item_repairs', {}).get(step)):
+            or not quality_items and state.get('bindings', {}).get('item_repairs', {}).get(step)):
         return replacement, None
     try:
         receipt = checked_collection(documents, reference, source['path'])
@@ -474,8 +476,10 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
         return replacement, None
     scopes = _write_scopes(state, step)
     authorized = set((prior or {}).get('authorized_items', ()))
+    if quality_items:
+        authorized = set(quality_items)
     if scopes or authorized:
-        if scopes:
+        if scopes and not quality_items:
             allowed = set.union(*(_write_slots(scope) for scope in scopes))
             scoped = {item for scope in scopes for item in scope.get('items', ())}
             scoped.update(item for item, row in selected.values()
@@ -489,7 +493,7 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
     submitted = {'path': str(path), 'version': version}
     partial = after.keys() < before.keys() and len(after) < receipt['items']
     reordered = after.keys() == before.keys() and list(before) != list(after)
-    if partial or reordered:
+    if partial or reordered or quality_items:
         if not after.keys() <= selected.keys():
             raise ValueError('Partial repair must identify selected S4 rows by question_id or template_id and evidence_row_id')
         base = before
@@ -500,17 +504,31 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
         destination = Path(source['path'])
         if path.parent != destination.parent:
             after = {key: _pin_relative_files(row, path.parent, workspace) for key, row in after.items()}
+        if quality_items:
+            # A changed object or view can alter the candidate sort order. Keep
+            # the frozen slot assignment even if the author omitted slot IDs.
+            for key, row in after.items():
+                if row == before[key]:
+                    continue
+                item, record = selected[key]
+                if item not in authorized or row.get('template_id', record['template_id']) != record['template_id']:
+                    raise ValueError('Question revision is outside the authorized measurement slots')
+                slot = (record.get('_collection_admission') or {}).get('slot_id')
+                if slot:
+                    row['slot_id'] = slot
         path = _merge_rows(base, after, destination, workspace)
         version = file_version(path)
         after = {**base, **after}
     if list(before) != list(after):
         return str(path), None
-    affected = set(flagged)
+    # The same report may contain several pending proof gaps. A replacement
+    # changes only the submitted rows and their actual dependencies.
+    affected = set() if quality_items else set(flagged)
     changed = set()
     if path.parent != Path(source['path']).parent:
         # Identical relative names in two full ledgers can denote different assets.
         return str(path), None
-    if not affected or not affected <= {item for item, _ in selected.values()}:
+    if not flagged or not flagged <= {item for item, _ in selected.values()}:
         # A shard-wide finding lacks the necessary proof of independence.
         return str(path), None
     groups = {}
@@ -532,6 +550,8 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
             groups.setdefault(group, set()).add(item)
     for source_id in revised_sources:
         affected.update(dependencies[source_id])
+    if quality_items and not changed:
+        raise ValueError('Submit a changed S4 binding for a reported quality gap')
     for members in groups.values():
         if members & affected:
             affected.update(members)
@@ -542,6 +562,7 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
         'path': str(path), 'version': version,
         'flagged': sorted(flagged), 'retained': retained, 'affected': sorted(affected), 'reusable': reusable,
         'write_set': sorted(changed), 'recheck_set': sorted(affected),
+        **({'quality_replay': True} if quality_items else {}),
         **({'authorized_items': sorted(authorized)} if authorized else {}),
     }
 

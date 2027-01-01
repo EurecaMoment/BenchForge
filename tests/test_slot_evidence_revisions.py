@@ -307,3 +307,180 @@ def test_source_replacement_targets_frozen_names_and_restages_other_authored_que
     staged = unaffected_questions(state, 'q', None, tmp_path, changed)
     assert [row['slot_id'] for row in rows(staged)] == ['goal:1', 'goal:3']
     assert rows(source) == authored
+
+
+@pytest.fixture
+def sampled_package(tmp_path):
+    from capabilities.dataset_authoring.item_bindings import record_binding
+    from capabilities.dataset_authoring.production import COLLECTION_VALIDATION
+    from pipelines.benchmark.execution.documents import RunDocuments
+    from pipelines.benchmark.execution.recovery_tasks import _quality_routes
+    from pipelines.benchmark.execution.targeted_replay import prepare_replay
+    from storage.artifacts import write
+
+    plan = {'assessment': {'execution': ['S3', 'S4', 'S5']}, 'measurement_slots': ['goal:1', 'goal:2', 'goal:3'], 'steps': [
+        {'id': 's', 'uses': 'collection.validate'},
+        {'id': 'q', 'uses': 'templates.produce', 'arguments': {'evidence': '$s.evidence'}},
+        {'id': 'p', 'uses': 'data.package', 'arguments': {'dataset': '$q.dataset'}}]}
+    template = {'id': 'custom', 'task_id': 'task'}
+    collection, _ = source_receipt(tmp_path, [template] * 3)
+    docs = RunDocuments(tmp_path)
+    dataset = tmp_path / 'dataset'
+    dataset.mkdir()
+    original = tmp_path / 'draft.jsonl'
+    slots, reservations, authored, records = {}, {}, [], []
+    for n in range(1, 4):
+        item, slot = f'item_{n}', f'goal:{n}'
+        authored.append({'template_id': 'custom', 'evidence_row_id': f'row-{n}', 'parameters': {'target': 'cup'}})
+        binding = {'template_id': 'custom', 'evidence_row_id': f'row-{n}', 'evidence_id': f'proof-{n}'}
+        slots[slot] = {**binding, 'item_id': item}
+        reservations[slot] = {**binding, 'record': n, 'admitted': True}
+        record = {**authored[-1], **binding, '_collection_admission': {'slot_id': slot}}
+        records.append({'item_id': item, 'template_id': 'custom', 'quality_input': {'record': record},
+                        'source': 'questions.jsonl'})
+    jsonl(original, authored)
+    jsonl(dataset / 'authority.jsonl', records)
+    jsonl(dataset / 'questions.jsonl', [{'item_id': row['item_id']} for row in records])
+    jsonl(dataset / 'sft.jsonl', [])
+    for file in ('protocols.json', 'quality_report.json'):
+        write(dataset / file, {})
+    scope = {'run': 'pipeline:' + tmp_path.as_posix(), 'step': 'q', 'observation_step': 's', 'slots': slots}
+    ref = record_binding(dataset, scope, {})
+    gap = {'check': 'template_controls', 'template_id': 'custom', 'item_id': 'item_2', 'required': ['changed']}
+    sample = {row['item_id']: {'control': row['item_id'] == 'item_2'} for row in records}
+    docs.save('audit.json', {'issues': [gap], 'sample': sample})
+    docs.save('collection.json', {'validation_contract': COLLECTION_VALIDATION, 'state': 'completed',
+                                  'evidence': str(original), 'evidence_version': file_version(original),
+                                  'submitted_evidence': str(original), 'slot_reservations': reservations, 'items': 3})
+    version = {'bindings': {'question_evidence_by_step': str(original)},
+               'sources': [[str(original), ['file', *file_version(original)]]]}
+    task = {'step': 'p', 'target_step': 'q', 'operation': 'supply_counterfactuals',
+            'scope': {'items': ['item_2'], 'write_set': {'custom': ['goal:2']}},
+            'checks': ['template_controls'], 'completion': {}}
+    state = {'run_path': str(tmp_path), 'ready_queue': {'items': {'q': {'input_version': version}}},
+             'decision': {'recovery_work': {'tasks': [task]}},
+             'steps': {'s': {'state': 'completed', 'result': collection},
+                       'q': {'state': 'completed', 'result': {'dataset': str(dataset), 'production_binding': ref,
+                             'requested': 3, 'accepted': 3, 'question_collection': 'collection.json'}},
+                       'p': {'state': 'needs_input', 'result': {'item_quality': str(tmp_path / 'audit.json')}}}}
+
+    _quality_routes(task, plan, state)
+
+    def submit(step, **ledgers):
+        request = {'step': step}
+        for key, contents in ledgers.items():
+            path = tmp_path / (key + '.jsonl')
+            jsonl(path, contents)
+            request[key] = str(path)
+        return prepare_replay(plan, state, request, tmp_path, docs)
+
+    return state, submit, authored
+
+
+def test_control_replay_changes_only_sampled_slot_and_carries_its_duty(sampled_package):
+    state, submit, authored = sampled_package
+    with pytest.raises(ValueError, match='write set'):
+        submit('q', question_evidence=[{**authored[0], 'parameters': {'target': 'tv'}}])
+    assert not state.get('targeted_replays')
+    edit = {**authored[1], 'parameters': {'target': 'piano'}}
+    result = submit('q', question_evidence=[edit])
+    assert rows(result['question_evidence_by_step']['q']) == [authored[0], dict(edit, slot_id='goal:2'), authored[2]]
+    assert state['targeted_replays'][0]['recheck_set'] == ['item_2']
+    assert state['quality_slots']['q']['duties']['goal:2']['control']
+    assert set(state['steps']) == {'s'}
+
+
+def test_control_replay_replaces_only_the_sampled_source_and_restages_siblings(sampled_package):
+    state, submit, _ = sampled_package
+    new = {'template_id': 'custom', 'provenance': {'task_id': 'new', 'revision': 0}, 'media': ['new.png']}
+    with pytest.raises(ValueError, match='outside'):
+        submit('s', evidence=[dict(new, replaces_evidence_row_id='row-3')])
+    result = submit('s', evidence=[dict(new, replaces_evidence_row_id='row-2')])
+    assert [row['provenance']['task_id'] for row in rows(result['evidence_by_step']['s'])] == [
+        'scene-1', 'new', 'scene-3']
+    assert [row['slot_id'] for row in rows(result['question_evidence_by_step']['q'])] == ['goal:1', 'goal:3']
+    assert state['quality_slots']['q']['duties']['goal:2']['control']
+    assert state['targeted_replays'][0]['replaced_evidence_rows'] == ['row-2']
+
+
+def test_a_quality_finding_without_authorized_work_cannot_reopen_sources(sampled_package):
+    state, submit, authored = sampled_package
+    state['decision']['recovery_work']['tasks'][0]['scope']['items'] = ['item_3']
+    with pytest.raises(ValueError, match='does not authorize'):
+        submit('q', question_evidence=[{**authored[1], 'parameters': {'target': 'tv'}}])
+    assert 'quality_slots' not in state and len(state['steps']) == 3
+
+
+def test_control_preflight_supports_replay_before_the_package_starts(sampled_package):
+    state, submit, authored = sampled_package
+    state['steps'].pop('p')
+    product = state['steps']['q']['result']
+    product['counterfactual_preflight'] = {
+        'targets': {'custom': 'item_2'},
+        'issues': [{'check': 'template_controls', 'template_id': 'custom', 'item_id': 'item_2'}],
+    }
+    submit('q', question_evidence=[{**authored[1], 'parameters': {'target': 'tv'}}])
+    assert state['quality_slots']['q']['duties']['goal:2']['control']
+
+
+def test_exhausted_review_requires_a_route_for_the_same_binding(sampled_package):
+    from storage.artifacts import write
+
+    state, submit, authored = sampled_package
+    report = state['steps']['p']['result']['item_quality']
+    write(report, {'review_preflight': True, 'issues': [{'check': 'independent_review', 'item_id': 'item_2'}]})
+    task = state['decision']['recovery_work']['tasks'][0]
+    task['operation'] = 'repair_item_presentation'
+    submitted = [{**authored[1], 'parameters': {'target': 'tv'}}]
+    revision = task['scope']['binding_revision']
+    task['scope']['binding_revision'] = 'outdated'
+    with pytest.raises(ValueError, match='does not authorize'):
+        submit('q', question_evidence=submitted)
+    task['scope']['binding_revision'] = revision
+    submit('q', question_evidence=submitted)
+    assert state['quality_slots']['q']['duties']['goal:2']['review']
+
+
+def test_local_quality_retry_only_invalidates_changed_slots(sampled_package, tmp_path):
+    from pipelines.benchmark.execution.documents import RunDocuments
+    from pipelines.benchmark.execution.s4_revisions import revise_candidate
+    from storage.artifacts import write
+
+    state, submit, authored = sampled_package
+    report = state['steps']['p']['result']['item_quality']
+    items = ['item_2', 'item_3']
+    write(report, {'review_preflight': True, 'issues': [
+        {'check': 'independent_review', 'item_id': item} for item in items]})
+    task = state['decision']['recovery_work']['tasks'][0]
+    task['scope']['items'] = items
+    task['scope']['write_set']['custom'].append('goal:3')
+    task['completion']['alternatives'][0]['items'] = items
+    submit('q', question_evidence=[{**authored[1], 'parameters': {'target': 'tv'}}])
+    assert state['targeted_replays'][0]['recheck_set'] == ['item_2']
+    retry = tmp_path / 'retry.jsonl'
+    jsonl(retry, [{**authored[1], 'parameters': {'target': 'keyboard'}}])
+    corrected = revise_candidate(state, 'q', RunDocuments(tmp_path), tmp_path, retry)
+    assert rows(corrected)[1]['slot_id'] == 'goal:2'
+    assert state['s4_replay_baselines']['q']['recheck_set'] == ['item_2']
+    assert state['quality_slots']['q']['duties']['goal:3']['review']
+
+
+def test_quality_replay_restores_sibling_presentation_by_slot(sampled_package, tmp_path):
+    from capabilities.dataset_authoring.item_bindings import record_binding
+    from pipelines.benchmark.execution.delivery_contract import bind_quality_slots
+    from pipelines.benchmark.execution.targeted_replay import restore_sibling_repairs
+
+    state, submit, authored = sampled_package
+    repairs = {'item_1': {'stem': 'Retain'}, 'item_2': {'stem': 'Replace'}, 'item_3': {'stem': 'Changed evidence'}}
+    state['bindings'] = {'item_repairs': {'q': repairs}}
+    product = state['steps']['q']['result']
+    submit('q', question_evidence=[{**authored[1], 'parameters': {'target': 'tv'}}])
+    retained = state['quality_slots']['q']
+    slots = {slot: dict(link) for slot, link in retained['links'].items()}
+    slots['goal:1']['item_id'], slots['goal:2']['item_id'] = 'item_2', 'item_1'
+    slots['goal:3']['evidence_id'] = 'replacement'
+    scope = {'step': 'q', 'run': 'pipeline:' + tmp_path.as_posix(), 'slots': slots}
+    bind_quality_slots(scope, retained)
+    product['production_binding'] = record_binding(product['dataset'], scope, {})
+    assert restore_sibling_repairs(state, 'q', product) == {'item_2': {'stem': 'Retain'}}
+    assert restore_sibling_repairs(state, 'q', product) == {}

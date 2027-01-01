@@ -245,3 +245,147 @@ def test_current_pair_and_blind_receipt_are_required_at_release(sample, monkeypa
     sample.gold['answer'] = {'label': 'B'}
     with pytest.raises(ValueError, match='current baseline'):
         verify(report)
+
+
+def test_replacement_carries_the_draw_across_slot_and_item_reordering(sample, monkeypatch):
+    from capabilities.dataset_authoring.item_bindings import record_binding, verify_binding
+    from pipelines.benchmark.execution import runner
+    from pipelines.benchmark.execution.delivery_contract import (
+        bind_quality_slots, early_blind_review_items, retain_quality_slots,
+    )
+    from storage.artifacts import jsonl
+
+    root = sample.root
+    questions = [dict(sample.question, item_id=str(i)) for i in range(5)]
+    answers = {row['item_id']: dict(sample.gold, item_id=row['item_id'], source='truth.json')
+               for row in questions}
+    first = quality.delivery_sample(questions, answers, sample.templates, None, 0, ())
+    draw = next(item for item, checks in first.items() if checks['control'])
+    review = next(item for item, checks in first.items() if checks['review'])
+    ids = sorted(answers)
+    rotation = dict(zip(ids, ids[1:] + ids[:1]))
+    slots = {'goal:' + item: {'item_id': item, 'template_id': sample.tid} for item in ids}
+    jsonl(root / 'questions.jsonl', questions)
+    jsonl(root / 'authority.jsonl', answers.values())
+    write(root / 'truth.json', {})
+    write(root / 'quality_report.json', {})
+    jsonl(root / 'sft.jsonl', [])
+    ref = record_binding(root, {'step': 'draft', 'slots': slots}, {})
+    report = str(root / 'item_quality.json')
+    write(Path(report), {'sample': first})
+    state = {'steps': {'draft': {'result': {'dataset': str(root), 'production_binding': ref}},
+                       'ship': {'result': {'item_quality': report}}}}
+    state['steps']['draft']['result']['counterfactual_preflight'] = {'frozen': True,
+                                                                     'targets': {sample.tid: draw}}
+    retain_quality_slots(state, 'draft', 'ship', None)
+    early = state['quality_slots']['draft']['duties']
+    assert {slot for slot, checks in early.items() if checks['control']} == {'goal:' + draw}
+    retain_quality_slots(state, 'draft', 'ship', report)
+    retained = state['quality_slots']['draft']
+    for slot, link in slots.items():
+        gold = answers[rotation[link['item_id']]]
+        gold['quality_input'] = {'base': str(root), 'record': {
+            **sample.record(), '_collection_admission': {'slot_id': slot}}}
+    monkeypatch.setattr(quality, 'question_controls', lambda *args, **kwargs: {})
+
+    def produce(args, directory, *, prepare_controls):
+        jsonl(root / 'authority.jsonl', answers.values())
+        preflight = prepare_controls(questions[::-1], answers, sample.templates, sample.receipts, {}, None)
+        assert preflight['targets'][sample.tid] == rotation[draw]
+        return {'state': 'completed', 'dataset': str(root)}
+
+    monkeypatch.setattr(runner, 'produce', produce)
+    args = {'selections': [{'template_ids': [sample.tid], 'count': len(questions)}], 'evidence': 'observations'}
+    env = {'inputs': args, '_bind_production_items': True, '_run_key': 'run', '_workspace': str(root),
+           '_plan_path': str(root / 'plan.json'), '_plan_family': 'family', '_requirement_contract': {},
+           '_measurement_slots': {'draft': {sample.tid: list(slots)}}, '_quality_slots': {'draft': retained},
+           'capture': {'state': 'completed', 'evidence': 'observations'}}
+    step = {'id': 'draft', 'uses': 'templates.produce', 'arguments': {'evidence': '$capture.evidence'}}
+    product = runner.execute_step(step, args, root, env, None)
+    scope = verify_binding(root, product['production_binding'])['scope']
+    issued = early_blind_review_items([product], {sample.tid}, review_fraction=0)
+    assert [job['item_id'] for job in issued[str(root)]] == [rotation[review]]
+    current = quality.delivery_sample(questions, answers, sample.templates, {}, 0, (), scope=scope)
+    assert {item for item, checks in current.items() if checks['review']} == {rotation[review]}
+    assert {item for item, checks in current.items() if checks['control']} == {rotation[draw]}
+    assert scope['quality_parent'] == ref['revision']
+    with pytest.raises(ValueError, match='original measurement slot'):
+        bind_quality_slots({'slots': {}}, retained)
+    forged = {'schema': quality.QUALITY_POLICY, 'control_policy': quality.COUNTERFACTUAL_PREFLIGHT,
+              'source_policy_revision': 'frozen', 'sample': first}
+    with pytest.raises(ValueError, match='slot obligation'):
+        quality.verify_delivery_proofs(forged, questions, answers, sample.templates, scope=scope)
+
+
+def test_replay_cache_rechecks_changed_item_and_keeps_other_checks(sample, monkeypatch):
+    root = sample.root
+    questions = [dict(sample.question, item_id=str(i)) for i in range(5)]
+    answers = {row['item_id']: deepcopy(dict(sample.gold, item_id=row['item_id'])) for row in questions}
+    checks = quality.delivery_sample(questions, answers, sample.templates, {}, 0, ())
+    audited = []
+
+    def check_item(root, question, *args, **kwargs):
+        audited.append(question['item_id'])
+        return {'item_id': question['item_id'], '_source_versions': {}}
+
+    monkeypatch.setattr(quality, 'check_item', check_item)
+    monkeypatch.setattr(quality, 'question_controls', lambda *args, **kwargs: {})
+    monkeypatch.setattr(quality, 'trusted_output_path', lambda path: Path(path).is_relative_to(root))
+    args = {'_workspace': root}
+    quality.audit_delivery(root, root, questions, answers, sample.receipts, args, None)
+    assert len(audited) == len(questions)
+    changed = next(item for item, duty in checks.items() if not duty['control'])
+    answers[changed]['parameters']['object'] = 'chair'
+    scope = {'slots': {item: {'item_id': item} for item in checks},
+             'quality_slots': {item: dict(duty, item_id=item, unchanged=True) for item, duty in checks.items()},
+             'quality_journal': str(root / '.item-quality-resume.jsonl')}
+    replay = root / 'replay'
+    replay.mkdir()
+    audited.clear()
+    quality.audit_delivery(root, replay, questions, answers, sample.receipts, {**args, '_quality_scope': scope}, None)
+    assert changed in audited
+    assert all(item == changed or checks[item]['control'] for item in audited)
+
+    # Another replay sees only its immediate predecessor's private journal.
+    scope['quality_journal'] = str(replay / '.item-quality-resume.jsonl')
+    following = root / 'following'
+    following.mkdir()
+    audited.clear()
+    quality.audit_delivery(root, following, questions, answers, sample.receipts, {**args, '_quality_scope': scope}, None)
+    assert all(checks[item]['control'] for item in audited)
+
+
+def test_group_dependency_limits_reuse_to_independent_slots():
+    from pipelines.benchmark.execution.delivery_contract import bind_quality_slots
+
+    old = {name: {'template_id': 'custom', 'item_id': name, 'evidence_id': name,
+                  'group_id': 'pair' if name in ('left', 'right') else None}
+           for name in ('left', 'right', 'other')}
+    current = deepcopy(old)
+    current['left']['evidence_id'] = 'new source'
+    scope = {'slots': current}
+    bind_quality_slots(scope, {'source_revision': 'prior', 'duties': old, 'links': old})
+    assert {name for name, duty in scope['quality_slots'].items() if duty['unchanged']} == {'other'}
+
+
+def test_all_templates_keep_the_same_slot_sample_after_reordering():
+    from capabilities.task_catalog.benchmark import catalog_definitions
+    from capabilities.task_catalog.template_admission import planned_template_scope
+    from tests.test_template_proposal_v3 import proposal
+
+    design = proposal({'task_id': 'C19', 'base_template_id': 'C19-T01'})
+    with planned_template_scope([{'design': design, 'candidate_key': 'custom'}], catalog_definitions()) as proposals:
+        templates = {row['id']: row for row in [*all_templates(), *proposals.values()]}
+        questions, answers, slots = [], {}, {}
+        for tid in templates:
+            for i in range(3):
+                item = f'{tid}:{i}'
+                questions.append({'item_id': item, 'template_id': tid,
+                                  'question_presentation': {'stem': 'Which?', 'context': [], 'conditions': []}})
+                answers[item] = {'item_id': item, 'template_id': tid, 'parameters': {}}
+                slots[item] = {'item_id': f'{tid}:{(i + 1) % 3}', 'template_id': tid}
+        original = quality.delivery_sample(questions, answers, templates, None, .5, ())
+        scope = {'slots': slots, 'quality_slots': original}
+        revised = quality.delivery_sample(questions[::-1], answers, templates, None, .5, (), scope=scope)
+        assert len(templates) >= 588
+        assert all(revised[slots[item]['item_id']] == duties for item, duties in original.items())

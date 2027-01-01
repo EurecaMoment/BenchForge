@@ -78,7 +78,8 @@ export function compactToolSchema(schema) {
     const result = structuredClone(schema);
     result.parameters.properties.bindings.description = recoveryUsage +
       ' S3 static RGB: use accepted view_index with provenance={task_id,revision}. Omit media to resolve the original. ' +
-      'For controls use value={item_id:{changed,invariant}}. Large pairs can use value={item_id:{path}} pointing to one pair per workspace JSON file. Direct bindings are separate.';
+      'For controls use value={item_id:{changed,invariant}}. Large pairs can use value={item_id:{path}} pointing to one pair per workspace JSON file. ' +
+      'For completion.alternatives use direct replay_deficient_step={step,question_evidence} for S4 or {step,evidence} for S3.';
     return result;
   }
   if (schema.name === 'benchforge_wait') {

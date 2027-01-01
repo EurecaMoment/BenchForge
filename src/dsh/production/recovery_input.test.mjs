@@ -86,6 +86,28 @@ test('direct replay source fields are explicit while alternate supported binding
   assert.equal(check({question_evidence_by_step:{draft:'revised.jsonl'}}),undefined);
 });
 
+test('S5 alternatives retain slot constraints and distinguish direct replay from primary handles', () => {
+  const repair = structuredClone(control);
+  repair.completion.alternatives = [
+    {operation:'revise_question_evidence',step:'draft',requires:['question_evidence']},
+    {operation:'replace_collection_evidence',step:'collect',requires:['evidence']},
+  ].map(route => ({...route,tool:'benchforge_pipeline_run',binding:'replay_deficient_step',items:['item-a']}));
+  const snapshot = {...view, decision:{...view.decision, recovery_work:{tasks:[repair]}}};
+  const submit = bindings => recoveryCorrection({plan:view.plan,bindings}, snapshot);
+  const question = {step:'draft',question_evidence:'questions.jsonl'};
+  const observation = {step:'collect',evidence:'new.jsonl'};
+  assert.equal(submit({replay_deficient_step:question}),undefined);
+  assert.equal(submit({replay_deficient_step:{...observation,question_evidence:'questions.jsonl'}}),undefined);
+  assert.equal(submit({recovery:{...handle('c'),value:{'item-a':pair}}}),undefined);
+  assert.match(submit({replay_deficient_step:{...question,step:'collect'}}),/collect with evidence/);
+  assert.match(submit({replay_deficient_step:{...observation,step:'draft'}}),/draft with question_evidence/);
+  assert.match(submit({replay_deficient_steps:[observation,{step:'draft'}]}),/question_evidence/);
+  assert.match(submit({recovery:{...handle('c'),value:observation}}),/directly.*replay_deficient_step/);
+  const prompt = receiptMessage(snapshot, msg=>msg, 3).content[0].text;
+  assert.match(prompt,/alternatives.*draft.*question_evidence.*collect.*evidence/);
+  assert.match(prompt,/replaces_evidence_row_id.*measurement slot.*independent review/);
+});
+
 test('reject control self references through either envelope and preserve native variants', () => {
   const same = {changed:{item_id:'item-b'},invariant:{item_id:'item-b'}};
   assert.match(check({question_quality_controls:{'item-a':same}}),/distinct/);

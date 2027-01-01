@@ -63,6 +63,7 @@ export async function saveReviewQueueState(root, target, record) {
     state:job.state, reportRevision:job.reportRevision, child_id:job.child_id, retryAfter:job.retryAfter,
     activationAt:job.activationAt, acceptedAt:job.acceptedAt, submittedAt:job.submittedAt, sealedAt:job.sealedAt,
     reason:job.reason, stop:job.stop, attempts:job.attempts, exhausted:job.exhausted,
+    exhaustionReported:job.exhaustionReported,
     startedAt:job.startedAt, finishedAt:job.finishedAt, durationMs:job.durationMs,
   }]);
   const saved = {schema:queueSchema, targetKey:targetKey(root, target, run), updatedAt:new Date().toISOString(),
@@ -159,6 +160,11 @@ function jobKey({dataset, item_id, omit}) {
   return JSON.stringify({dataset, item_id, omit});
 }
 
+function exhaustedReview(job) {
+  return job?.state === 'review_retry_exhausted' ||
+    (job?.exhausted === true && ['review_missing', 'review_format_invalid'].includes(job.state));
+}
+
 export function attachReviewQueue(ctx, {review, advance, scopeFor,
   targetFor = session => ctx.get('benchforgeSessions')?.qualityTarget?.(session),
   limit = 8, globalReviewLimit = 8, sealBatchSize = 4, dispatchParallel = 4, onProgress}) {
@@ -174,16 +180,25 @@ export function attachReviewQueue(ctx, {review, advance, scopeFor,
   };
   const scheduleDelayMs = 750;
 
-  function replayReady(parent, record, root, target, scope, signal, allowEmpty = false) {
-    if (record.advancing || (!record.seals && !allowEmpty) || signal.aborted ||
+  // Dispatch and replay can finish concurrently. Commit snapshots in order
+  // so an older write cannot restore an already reconciled job on restart.
+  function persist(root, target, record) {
+    const write = () => saveReviewQueueState(root, target, record);
+    record.saving = record.saving ? record.saving.then(write, write) : write();
+    return record.saving;
+  }
+
+  function replayReady(parent, record, root, target, scope, signal, due = false, exhausted = []) {
+    if (record.advancing || (!record.seals && !due && !exhausted.length && !record.advancePending) || signal.aborted ||
         Date.now() < (record.nextAdvance || 0)) return;
     const seals = record.seals;
     record.advancePending = true;
     record.advancing = Promise.resolve().then(async () => {
-      await saveReviewQueueState(root, target, record);
+      await persist(root, target, record);
       const result = await advance(root,target,parent,signal,scope);
       if (!result?.executor_active) {
         record.seals = Math.max(0, record.seals - seals);
+        for (const entry of exhausted) entry.exhaustionReported = true;
         record.advancePending = false;
         record.nextAdvance = 0;
       } else record.nextAdvance = Date.now() + 5000;
@@ -197,7 +212,7 @@ export function attachReviewQueue(ctx, {review, advance, scopeFor,
     }).finally(async () => {
       record.advancing = null;
       if (!signal.aborted && parents.get(parent.id) === record) {
-        await saveReviewQueueState(root, target, record).catch(error=>logger.warn(error));
+        await persist(root, target, record).catch(error=>logger.warn(error));
         schedule(parent);
       }
     });
@@ -244,7 +259,6 @@ export function attachReviewQueue(ctx, {review, advance, scopeFor,
           record.attempts = Math.max(record.attempts, saved.attempts);
           record.nextAdvance = Math.max(record.nextAdvance, saved.nextAdvance || 0);
           record.advancePending = saved.advancePending;
-          if (record.advancePending && !record.seals) record.seals = 1;
           record.restored = true;
           for (const job of record.jobs.values()) if (job.child_id && isActive(job.child_id)) activeReviews.add(job.child_id);
         }
@@ -290,7 +304,9 @@ export function attachReviewQueue(ctx, {review, advance, scopeFor,
           try {
             const {reportRevision, ...request} = job;
             const result = await review({...request, action:'quality_auto'}, parent, signal, scope);
+            const previous = record.jobs.get(jobKey(job));
             record.jobs.set(jobKey(job), {...result, reportRevision, startedAt,
+              ...(exhaustedReview(result) && previous?.exhaustionReported && {exhaustionReported:true}),
               finishedAt:new Date().toISOString(), durationMs:Date.now()-started});
             if (result.child_id && !terminals.has(result.state)) activeReviews.add(result.child_id);
             else if (result.child_id) activeReviews.delete(result.child_id);
@@ -316,18 +332,23 @@ export function attachReviewQueue(ctx, {review, advance, scopeFor,
             ...record.jobs.get(jobKey(job)), state:'dispatching', reportRevision:job.reportRevision,
             startedAt:new Date().toISOString(),
           });
-          await saveReviewQueueState(root, target, record);
+          await persist(root, target, record);
           await Promise.all(group.map(dispatch));
-          await saveReviewQueueState(root, target, record);
+          await persist(root, target, record);
           await progress(offset+group.length);
           if (record.seals >= sealBatchSize) replayReady(parent,record,root,target,scope,signal);
         }
         const stillActive = activeCount() > 0;
         // Stage-level replay is coalesced. The runner reuses the unchanged item audit journal.
-        if (record.seals && !stillActive && available.length <= batch.length)
-          replayReady(parent,record,root,target,scope,signal);
-        if (retry.due && !stillActive && !record.advancing)
-          replayReady(parent,record,root,target,scope,signal,true);
+        // Reconcile a failed independent packet once, including after a Host
+        // restart. Only matching report revisions can authorize a repair.
+        const exhausted = jobs.flatMap(job => {
+          const entry = record.jobs.get(jobKey(job));
+          return entry?.reportRevision === job.reportRevision && exhaustedReview(entry) &&
+            !entry.exhaustionReported ? [entry] : [];
+        });
+        if (exhausted.length || !stillActive && (retry.due || available.length <= batch.length))
+          replayReady(parent,record,root,target,scope,signal,retry.due,exhausted);
         if (retry.retryAt !== null) {
           const resumeAt = retry.due ? Date.now() + 5000 : retry.retryAt;
           record.nextRetryAt = Math.max(resumeAt, record.nextAdvance || 0);
@@ -336,7 +357,7 @@ export function attachReviewQueue(ctx, {review, advance, scopeFor,
         }
         await progress(batch.length);
         record.attempts = 0;
-        await saveReviewQueueState(root, target, record);
+        await persist(root, target, record);
         if (available.length > batch.length && !stillActive && capacity > 0 &&
             batch.some(job=>terminals.has(record.jobs.get(jobKey(job))?.state))) record.ready = true;
       } catch (error) {
@@ -348,7 +369,7 @@ export function attachReviewQueue(ctx, {review, advance, scopeFor,
           if (++record.attempts < 3) record.ready = true;
         }
       } finally {
-        if (root) await saveReviewQueueState(root, target, record).catch(error=>logger.warn(error));
+        if (root) await persist(root, target, record).catch(error=>logger.warn(error));
         record.running = false;
         if (!lifetime.signal.aborted && (record.ready || record.children.size)) schedule(parent);
         else if (!lifetime.signal.aborted && Number.isFinite(record.nextRetryAt))

@@ -6,7 +6,9 @@ from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS
 from capabilities.dataset_authoring.control_files import CONTROL_ROLES, read_control_file
 from pipelines.benchmark.execution.bindings import binding_roots
 from pipelines.benchmark.execution.measurement_feasibility import requires_source_change
-from pipelines.benchmark.execution.targeted_replay import choice_requires_question_revision, review_requires_evidence_repair
+from pipelines.benchmark.execution.targeted_replay import (
+    CONTROL_CHECKS as _CONTROL_CHECKS, choice_requires_question_revision, review_requires_evidence_repair,
+)
 
 
 _QUESTION_CHECKS = {
@@ -18,8 +20,6 @@ _PRESENTATION_CHECKS = {
     'answer_instructions', 'blind_answer_disagreement', 'evidence_necessity_review',
     'option_position_shortcut', 'review_finding', 'item_presentation_rejected',
 }
-_CONTROL_CHECKS = {'template_controls', 'counterfactual', 'counterfactual_control',
-                   'counterfactual_controls', 'missing_counterfactual'}
 
 
 _CORRECTIONS = {
@@ -600,6 +600,59 @@ def package_action(result, row):
         return 'repair_item_presentation', 'item_repairs'
 
 
+def _exhausted_reviews(state, result):
+    """Only the matching DSH queue and public packet can signal an exhausted review.
+
+    This is a scheduling hint. The upstream writer still checks the committed
+    quality report and the signed slot map. No queue event is a passing proof.
+    """
+    import json
+    from pathlib import Path
+    from storage.artifacts import read
+    from storage.operation_outputs import logical_path
+
+    if not (state.get('run_path') and state.get('source_plan') and result.get('item_quality')):
+        return []
+    run = logical_path(state['run_path'])
+    queue = run / '.benchforge-s5-review-queue.json'
+    try:
+        if queue.is_symlink() or not queue.is_file():
+            return []
+        saved = read(queue)
+        if (not isinstance(saved, dict) or saved.get('schema') != 'benchforge.s5-review-queue/v1'
+                or json.loads(saved['targetKey']) != {'run': str(run), 'plan': str(logical_path(state['source_plan']))}):
+            return []
+        report = logical_path(result['item_quality'])
+        stat = report.stat()
+        revision = f'{stat.st_mtime_ns}:{stat.st_size}'
+        exhausted = set()
+        for key, job in saved['jobs']:
+            if job.get('reportRevision') != revision:
+                continue
+            if (job.get('state') == 'review_retry_exhausted' or
+                    job.get('state') in ('review_missing', 'review_format_invalid') and job.get('exhausted') is True):
+                packet = json.loads(key)
+                exhausted.add((packet['dataset'], packet['item_id'], packet.get('omit')))
+        if not exhausted:
+            return []
+        routes = result.get('item_review_datasets') or {}
+        failed = []
+        for issue in read(report)['issues']:
+            if issue.get('check') != 'independent_review':
+                continue
+            item = issue['item_id']
+            dataset = str(logical_path(Path(routes.get(item) or result['dataset'])))
+            for label in issue.get('required', ()):
+                omit = None if label == 'full' else int(str(label).removeprefix('omit:'))
+                if (dataset, item, omit) in exhausted:
+                    failed.append({**issue, 'recovery': 'revise_question_evidence'})
+                    break
+        return failed
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        # Missing/partial notifications leave the independent review pending.
+        return []
+
+
 def _package_tasks(step, result, findings, plan):
     """Resolve S5 findings to the narrowest authorized upstream input."""
     roots = binding_roots(step.get('arguments', {}).get('dataset'))
@@ -632,6 +685,32 @@ def _package_tasks(step, result, findings, plan):
             task['completion']['requires'] = ['question_evidence']
         tasks.append(task)
     return tasks
+
+
+def _quality_routes(task, plan, state):
+    """Offer scoped alternatives to a local repair on a frozen question shard."""
+    eligible = _CONTROL_CHECKS | {'blind_answer_disagreement', 'independent_review'}
+    if task['operation'] == 'revise_question_evidence':
+        eligible = eligible | {'review_finding'}
+    if not eligible.intersection(task['checks']) or not task['scope']['items']:
+        return
+    question = task['target_step']
+    receipt = state.get('steps', {}).get(question, {})
+    product = receipt.get('result') or {}
+    revision = (product.get('production_binding') or {}).get('revision')
+    if receipt.get('state') != 'completed' or not revision:
+        return
+    task['scope']['binding_revision'] = revision
+    if not plan.get('measurement_slots') or not plan.get('assessment'):
+        return
+    source = _collection_source(plan, question)
+    routes = [('revise_question_evidence', question, 'question_evidence')]
+    if source and state['steps'].get(source, {}).get('state') == 'completed':
+        routes.append(('replace_collection_evidence', source, 'evidence'))
+    task['completion']['alternatives'] = [
+        {'operation': operation, 'tool': 'benchforge_pipeline_run', 'binding': 'replay_deficient_step',
+         'step': step, 'requires': [field], 'items': task['scope']['items']}
+        for operation, step, field in routes]
 
 
 def _collection_preview(task, plan, state):
@@ -1085,15 +1164,16 @@ def readiness_tasks(plan, state, *, documents=None):
         if str(entry.get('blocked_by', '')).startswith('budget.'):
             continue
         result = state.get('steps', {}).get(step['id'], {}).get('result') or {}
+        if step['uses'] == 'data.package' and result.get('state') in ('needs_input', 'needs_evidence'):
+            exhausted = _exhausted_reviews(state, result)
+            if exhausted:
+                result = {**result, 'quality_findings': [*(result.get('quality_findings') or ()), *exhausted]}
         pending = scoped_step_tasks(step, result, plan, state, documents)
         if step['uses'] == 'data.package' and not any(task['operation'] == 'supply_counterfactuals' for task in pending):
             pending.extend(_control_preflight(step, result, state, controls, control_files))
         for task in pending:
-            if task['operation'] == 'supply_counterfactuals':
-                source = state.get('steps', {}).get(task['target_step'], {}).get('result') or {}
-                revision = (source.get('production_binding') or {}).get('revision')
-                if revision:
-                    task['scope']['binding_revision'] = revision
+            if step['uses'] == 'data.package':
+                _quality_routes(task, plan, state)
             if task.get('source_replacement'):
                 # The DSH projection preserves the completion envelope on resume.
                 task['completion']['source_replacement'] = task['source_replacement']

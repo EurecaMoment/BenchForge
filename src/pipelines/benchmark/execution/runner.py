@@ -56,7 +56,7 @@ from pipelines.benchmark.execution.run_identity import (
 )
 from pipelines.benchmark.execution.targeted_replay import (
     certified_replays, prepare_replay, review_requires_evidence_repair, route_question_ledgers,
-    selected_sources, stage_identity,
+    restore_sibling_repairs, selected_sources, stage_identity,
 )
 from service_access.model_call_telemetry import (combine_model_usage, model_call_scope,
     summarize_model_calls)
@@ -286,7 +286,7 @@ def execute_step(step, arguments, directory, environment, client):
     if operation == 'templates.produce':
         from functools import partial
         from capabilities.evaluation.benchmark.delivery_quality import preflight_counterfactuals
-        from pipelines.benchmark.execution.delivery_contract import sibling_control_inputs
+        from pipelines.benchmark.execution.delivery_contract import bind_quality_slots, sibling_control_inputs
 
         if environment.get('_template_candidates'):
             from capabilities.task_catalog.template_admission import approved_templates, planned_template_scope
@@ -391,6 +391,7 @@ def execute_step(step, arguments, directory, environment, client):
             shard['_template_offsets'] = {}
 
         siblings = partial(sibling_control_inputs, environment, step['id'])
+        retained = environment.get('_quality_slots', {}).get(step['id'])
         product = produce({**arguments, **shard, 'purpose': environment['inputs'].get('purpose', 'evaluation'),
                         '_measurement_pilot_run': (environment.get('_batch_run')
                                                    if environment['inputs'].get('measurement_pilot') else None),
@@ -407,7 +408,7 @@ def execute_step(step, arguments, directory, environment, client):
                         '_require_native_episode': (environment.get('_assessment') or {}).get('annotations', {}).get('require_native_episode', False),
                         '_require_robot_locomotion': (environment.get('_assessment') or {}).get('annotations', {}).get('require_robot_locomotion', False),
                         '_service_config': environment['inputs'].get('service_config')}, directory,
-                          prepare_controls=partial(preflight_counterfactuals, sibling_pool=siblings))
+                          prepare_controls=partial(preflight_counterfactuals, sibling_pool=siblings, retained=retained))
         if prepared_collection is not None:
             documents = environment.get('_collection_documents')
             if documents is None:
@@ -458,6 +459,7 @@ def execute_step(step, arguments, directory, environment, client):
 
                 authority = load_rows(resolve_dataset(product['dataset']) / 'authority.jsonl')
                 scope['slots'] = bind_items(assignment, authority, observation_collection or collection)
+                bind_quality_slots(scope, retained)
                 resolved = completed_obligations(scope['slots'], observation_collection or collection, observation_step)
                 if resolved:
                     product['completed_measurements'] = resolved
@@ -957,6 +959,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
 
         environment['_allocations'] = step_allocations(plan['steps'], plan['inputs']['selections'])
         environment['_measurement_slots'] = shard_slots(plan, environment['_allocations'])
+        environment['_quality_slots'] = state.get('quality_slots', {})
     # Verify active plans and pending user edits before advancement, halting execution if the plan is superseded or pending update.
     item_repairs = state['bindings'].get('item_repairs', {})
     # Once an S4 repair has passed S4, its presentation is already in the reviewed
@@ -1807,6 +1810,12 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 state.get('s4_replay_baselines', {}).pop(step['id'], None)
             if not question_revision and operation == 'templates.produce' and step['id'] in item_repairs:
                 s4_applied_repairs[step['id']] = item_repairs[step['id']]
+            if operation == 'templates.produce':
+                siblings = restore_sibling_repairs(state, step['id'], result)
+                if siblings:
+                    # Apply only during S5, after normal S4 admission has committed.
+                    item_repairs[step['id']] = {**siblings, **item_repairs.get(step['id'], {})}
+                    state['bindings']['item_repairs'] = item_repairs
             remember_collection(step)
             artifact_ids[step['id']] = artifact['artifact_id']
             state['state'] = 'running'

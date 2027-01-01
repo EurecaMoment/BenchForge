@@ -18,6 +18,8 @@ def stage_identity(run, stage, state):
 
 
 REVIEW_EVIDENCE_CONTRACTS = {'missing_public_fact', 'ambiguous_evidence', 'measurement_mismatch', 'answer_leakage'}
+CONTROL_CHECKS = {'template_controls', 'counterfactual', 'counterfactual_control',
+                  'counterfactual_controls', 'missing_counterfactual'}
 
 
 def review_requires_evidence_repair(issue):
@@ -298,6 +300,69 @@ def _replace_conflicts(root, path, receipt, occupied):
     return str(merge_candidate_ledgers(root, [], None, {}, {}, episodes=merged))
 
 
+def _quality_scope(state, question, package, target, issues, eligible):
+    """Only the reviewed slot can be replaced. Never trust a client-supplied item list."""
+    from capabilities.dataset_authoring.item_bindings import verify_binding
+
+    product = state['steps'][question]['result']
+    ref = product.get('production_binding')
+    decision = state.get('decision') or {}
+    tasks = (decision.get('recovery_work') or {}).get('tasks') or decision.get('recovery_tasks', ())
+    action = 'revise_question_evidence' if target == question else 'replace_collection_evidence'
+    pending = set()
+    for task in tasks:
+        if task.get('step') != package or task.get('target_step') not in (target, question):
+            continue
+        scope = task.get('scope') or {}
+        if scope.get('binding_revision', ref['revision']) != ref['revision']:
+            continue
+        for route in (task.get('completion') or {}).get('alternatives', ()):
+            if route.get('operation') == action and route.get('step') == target:
+                pending.update(set(scope.get('items', ())).intersection(route.get('items', ())))
+    findings = [row for row in issues if row.get('item_id') in pending and (
+        row.get('check') in CONTROL_CHECKS or row.get('check') in ('blind_answer_disagreement', 'independent_review')
+        or review_requires_evidence_repair(row))]
+    if not findings:
+        return None
+    findings.extend(row for row in eligible if row.get('item_id') in pending and row not in findings)
+    run = 'pipeline:' + logical_path(state['run_path']).as_posix()
+    original = verify_binding(product['dataset'], ref, run=run, step=question)
+    scope = original['scope']
+    if target != question and scope.get('observation_step') != target:
+        raise ValueError('S3 replay must use the reviewed observation shard')
+    slots = scope.get('slots') or {}
+    items = {row['item_id'] for row in findings}
+    selected = {slot: link for slot, link in slots.items() if link['item_id'] in items}
+    if len(selected) != len(items) or {link['item_id'] for link in selected.values()} != items:
+        raise ValueError('The quality finding does not identify a unique measurement slot')
+    if target != question and any(not row.get('evidence_row_id') for row in selected.values()):
+        raise ValueError('Source replacement requires a frozen observation row for each slot')
+    return {'items': items, 'findings': findings, 'slots': slots,
+            'evidence_rows': {row.get('evidence_row_id') for row in selected.values()}}
+
+
+def restore_sibling_repairs(state, question, product):
+    """Reattach prior presentation edits by verified slot, never by a recycled item ID."""
+    from capabilities.dataset_authoring.item_bindings import verify_binding
+
+    retained = state.get('quality_slots', {}).get(question) or {}
+    repairs = retained.get('sibling_repairs')
+    if not repairs:
+        return {}
+    run = 'pipeline:' + logical_path(state['run_path']).as_posix()
+    scope = verify_binding(product['dataset'], product['production_binding'], run=run, step=question)['scope']
+    if scope.get('quality_parent') != retained['source_revision']:
+        raise ValueError('Cannot restore presentation changes from a different S4 revision')
+    restored = {}
+    for slot, repair in repairs.items():
+        link = scope['slots'][slot]
+        previous = retained['links'][slot]
+        if all(link.get(key) == value for key, value in previous.items() if key != 'item_id'):
+            restored[link['item_id']] = repair
+    retained.pop('sibling_repairs')
+    return restored
+
+
 def prepare_replay(plan, state, request, workspace, documents, *, automatic=False, allow_item_delta=False):
     """Return isolated input changes and record the prior receipts before invalidation."""
     if not isinstance(request, dict) or set(request) - {'step', 'evidence', 'question_evidence'}:
@@ -392,6 +457,7 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         raise ValueError('Replay requires exactly one dependent question shard')
     question = questions[0]
     occupied = None
+    quality_scope = None
     question_result = state['steps'].get(question, {}).get('result') or {}
     if operation in COLLECTION_OPERATIONS and question_result.get('state') in ('needs_input', 'needs_evidence'):
         from pipelines.benchmark.execution.delivery_contract import prior_allocation_conflicts
@@ -401,7 +467,11 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         if any(row.get('check') == 'duplicate_observation' and row.get('dependency') for row in conflicts):
             question_result = {**question_result, 'stage': 'S4', 'issues': conflicts}
             report = None
-    if not report:
+    preview = question_result.get('counterfactual_preflight') or {}
+    preliminary = not report or state['steps'].get(name, {}).get('result', {}).get('review_preflight')
+    has_controls = (preliminary and preview.get('issues') and question_result.get('production_binding')
+                    and state['steps'][question].get('state') == 'completed')
+    if not report and not has_controls:
         findings = []
         if operation in COLLECTION_OPERATIONS and request.get('evidence'):
             findings, occupied = _source_collision_findings(plan, state, members, target, question)
@@ -424,7 +494,10 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         if not findings:
             raise ValueError('Replay requires a formal S5 finding, S4 supply deficit or verified S3 episode collision')
     else:
-        issues = read(physical_path(report)).get('issues', [])
+        issues = read(physical_path(report)).get('issues', []) if report else []
+        if has_controls:
+            issues.extend(row for row in preview['issues'] if row.get('check') in CONTROL_CHECKS
+                          and row.get('item_id') == preview.get('targets', {}).get(row.get('template_id')))
         eligible = {'source_receipt', 'program_check', 'public_binding', 'scene_quota'} if operation in COLLECTION_OPERATIONS else {'program_check', 'public_binding'}
         # A review finding authorizes evidence repair only when its actual
         # replacement records accompany the request.
@@ -438,6 +511,11 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                             issue.get('check') == 'blind_answer_disagreement'
                             or auto_choice and issue.get('check') == 'option_position_shortcut'
                             or choice_requires_question_revision(issue)))]
+        if (not automatic and not auto_choice and question_result.get('production_binding')
+                and request.get('question_evidence' if operation == 'templates.produce' else 'evidence')):
+            quality_scope = _quality_scope(state, question, name, target, issues, findings)
+            if quality_scope:
+                findings = quality_scope['findings']
         if not findings:
             if operation in COLLECTION_OPERATIONS and any(
                     issue.get('check') == 'blind_answer_disagreement' for issue in issues):
@@ -464,6 +542,8 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         scopes = [task['scope'] for task in tasks if task.get('operation') == 'replace_collection_evidence'
                   and task.get('target_step') == target and task['scope'].get('write_set')
                   and task['scope'].get('evidence_rows')]
+        if quality_scope:
+            scopes = [quality_scope]
         if len(scopes) > 1:
             raise ValueError('Select one unambiguous S3 source replacement operation')
         if scopes:
@@ -474,10 +554,15 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                 try:
                     retained = unaffected_questions(state, question, documents, root, changed_sources)
                 except (OSError, ValueError):
+                    if quality_scope:
+                        raise
                     # Stale inputs cannot be carried to a new source revision.
                     retained = None
                 if retained:
                     changes['question_evidence_by_step'] = {question: retained}
+                elif quality_scope and any(row.get('evidence_row_id') not in changed_sources
+                                           for row in quality_scope['slots'].values()):
+                    raise ValueError('Cannot retain the unaffected slots from the frozen S4 ledger')
         if occupied is not None:
             episodes = [episode for episode, _ in _episode_rows(replacement, 'provenance')]
             original_count = state['steps'][target]['result'].get('items', 0)
@@ -507,17 +592,21 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                 delta = None
             if delta:
                 return {'item_repairs': {question: delta}}
-        if operation == 'templates.produce':
+        if operation == 'templates.produce' or quality_scope:
             from capabilities.dataset_authoring.ledger_input import ledger_text
             from pipelines.benchmark.execution.s4_revisions import _write_scopes, stage_replay_rows
 
-            replacement, baseline = stage_replay_rows(state, question, documents, root, replacement, findings)
+            replacement, baseline = stage_replay_rows(
+                state, question, documents, root, replacement, findings,
+                quality_items=quality_scope['items'] if quality_scope else None)
+            if quality_scope and baseline is None:
+                raise ValueError('Cannot verify a local S4 quality revision against the original slot bindings')
             if baseline is None and any(scope['write_set'] != scope.get('allocation')
                                         for scope in _write_scopes(state, question)):
                 raise ValueError('Cannot verify a local S4 write set. Refresh the frozen row identities and versions.')
             # An unambiguous patch has already been expanded in frozen row order.
             # All other submissions must cover the entire allocation.
-            result = current.get('result', {})
+            result = question_result
             required = result.get('requested')
             if type(required) is int and type(result.get('accepted')) is int:
                 required = min(required, result['accepted'])
@@ -539,6 +628,17 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         if prior:
             documents.save(f'replays/{revision}/{name}.json', {
                 'step_receipt': prior, 'request': documents.load(f'steps/{name}/request.json')})
+    from pipelines.benchmark.execution.delivery_contract import retain_quality_slots
+
+    retain_quality_slots(state, question, downstream[0], report)
+    repairs = state.get('bindings', {}).get('item_repairs', {}).get(question)
+    if repairs and quality_scope:
+        changed = set(baseline['write_set']) if baseline else set()
+        retained = state['quality_slots'][question]
+        retained['sibling_repairs'] = {
+            slot: repairs[link['item_id']] for slot, link in retained['links'].items()
+            if link['item_id'] in repairs and link['item_id'] not in changed
+            and link.get('evidence_row_id') not in changed_sources}
     history = {'revision': revision, 'request': request, 'affected_steps': sorted(affected),
                'findings': findings, **({'automatic': True} if automatic else {})}
     if changed_sources:
@@ -557,9 +657,9 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         state['steps'].pop(name, None)
         revisions[name] = revision
     if (operation in COLLECTION_OPERATIONS and not request.get('question_evidence')
-            and any(row.get('check') == 'duplicate_observation'
+            and (quality_scope or any(row.get('check') == 'duplicate_observation'
                     or requires_source_change(row.get('dependency') or {})
-                    for row in findings)):
+                    for row in findings))):
         # The old annotations refer to the invalidated S3 ledger.
         state.get('bindings', {}).get('question_evidence_by_step', {}).pop(question, None)
         for key in ('native_draft_sources', 'native_draft_outcomes'):

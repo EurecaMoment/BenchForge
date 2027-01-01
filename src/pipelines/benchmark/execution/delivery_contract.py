@@ -268,23 +268,101 @@ def sibling_control_inputs(environment, source_step, template_ids):
         return {'questions': shared, 'answers': {row['item_id']: answers[row['item_id']] for row in shared}}
 
 
+def retain_quality_slots(state, source_step, package_step, report):
+    """Carry obligations across a replay, even when the replacement has new item IDs."""
+    from capabilities.dataset_authoring.item_bindings import verify_binding
+
+    product = (state['steps'].get(source_step) or {}).get('result') or {}
+    ref = product.get('production_binding')
+    if not ref:
+        return
+    receipt = read(physical_path(report)) if report else {}
+    sample = receipt.get('sample') or {}
+    original = verify_binding(product['dataset'], ref, step=source_step)
+    slots = original['scope'].get('slots')
+    if not slots:
+        return
+    if sample and set(sample) != set(original['item_ids']):
+        raise ValueError('Quality sample differs from the committed S4 item allocation')
+    prior = original['scope'].get('quality_slots', {})
+    early = {issue['item_id'] for issue in receipt.get('issues', ())
+             if issue.get('check') == 'independent_review'}
+    targets = set((product.get('counterfactual_preflight') or {}).get('targets', {}).values())
+    if not (targets | early).issubset(original['item_ids']):
+        raise ValueError('Preflight targets differ from the committed S4 item allocation')
+    duties = {}
+    for slot, link in slots.items():
+        item = link['item_id']
+        checks = sample.get(item, {})
+        previous = prior.get(slot, {})
+        duties[slot] = {
+            'template_id': link['template_id'], 'item_id': item,
+            'control': item in targets or bool(checks.get('control') or previous.get('control')),
+            'review': item in early or bool(checks.get('review') or previous.get('review')),
+            'ablation': bool(checks.get('ablation') or previous.get('ablation')),
+        }
+    retained = {'duties': duties, 'source_revision': ref['revision'], 'links': slots}
+    package = (state['steps'].get(package_step) or {}).get('result') or {}
+    if package.get('item_quality') == report and sample:
+        retained['journal'] = str(Path(report).with_name('.item-quality-resume.jsonl'))
+    state.setdefault('quality_slots', {})[source_step] = retained
+
+
+def bind_quality_slots(scope, retained):
+    """Attach inherited duties to the validated S4 allocation before sealing."""
+    if not retained:
+        return
+    slots = scope['slots']
+    duties = retained['duties']
+    for slot, checks in duties.items():
+        if slot not in slots or slots[slot]['template_id'] != checks['template_id']:
+            raise ValueError(f'Quality obligations require the original measurement slot {slot}')
+    previous = retained['links']
+    changed = {name for name in previous.keys() | slots.keys() if previous.get(name) != slots.get(name)}
+    groups = {links[name]['group_id'] for name in changed for links in (previous, slots)
+              if name in links and links[name].get('group_id')}
+    scope['quality_slots'] = {
+        name: {**checks, 'unchanged': name not in changed and slots[name].get('group_id') not in groups}
+        for name, checks in duties.items()
+    }
+    scope['quality_parent'] = retained['source_revision']
+    if retained.get('journal'):
+        scope['quality_journal'] = retained['journal']
+
+
+def _prior_review_duties(products):
+    """Use the same verified slot map for early dispatch, the batch draw, and release."""
+    from capabilities.dataset_authoring.item_bindings import verify_binding
+    from capabilities.evaluation.benchmark.delivery_quality import _slot_checks
+
+    inherited = {}
+    for product in products:
+        ref = product.get('production_binding')
+        if ref:
+            root = product.get('bound_dataset', product['dataset'])
+            inherited.update(_slot_checks(verify_binding(root, ref)['scope']))
+    return inherited
+
+
 def early_blind_review_items(products, pending_templates, *, review_fraction, streaming=()):
     """Offer only full reviews guaranteed to belong to the final batch design."""
     from capabilities.evaluation.benchmark.delivery_quality import quality_work
 
     questions, answers, templates, datasets = quality_inputs(products)
+    inherited = _prior_review_duties(products)
     if review_fraction < 1:
         questions = [row for row in questions if row['template_id'] not in pending_templates
-                     or row['template_id'] in streaming]
+                     or row['template_id'] in streaming or inherited.get(row['item_id'], {}).get('review')]
     work = quality_work([row for row in questions if row['template_id'] not in pending_templates],
-                        answers, templates, review_fraction=int(review_fraction == 1))
+                        answers, templates, review_fraction=int(review_fraction == 1), inherited=inherited)
     # A frozen shard can always send its first independent sample. The final
     # batch also retains all original wording, challenge and coverage checks.
     anchors = _review_anchors(questions, datasets, streaming)
     by_dataset = {}
     for row in questions:
         item = row['item_id']
-        if review_fraction == 1 or item in anchors or work.get(item, {}).get('review'):
+        if (review_fraction == 1 or item in anchors or work.get(item, {}).get('review')
+                or inherited.get(item, {}).get('review')):
             by_dataset.setdefault(datasets[item], []).append({
                 'item_id': item, 'template_id': row['template_id'], 'check': 'independent_review',
                 'required': ['full'], 'issue': "independent_review: ['full']",
@@ -335,7 +413,8 @@ def batch_quality(products, *, review_fraction=0, control_pool=None, streaming=(
         control_questions = [row for row in questions if row['template_id'] in shared]
         control_pool.update(questions=control_questions,
                             answers={row['item_id']: answers[row['item_id']] for row in control_questions})
-    work = quality_work(questions, answers, templates, review_fraction=review_fraction)
+    work = quality_work(questions, answers, templates, review_fraction=review_fraction,
+                        inherited=_prior_review_duties(products))
     for item in _review_anchors(questions, datasets, streaming):
         work[item]['review'] = True
     return work, constant_choice_shortcuts(questions, answers)
@@ -416,6 +495,7 @@ def verify_delivery(plan, outputs, stage, *, binding_context=None):
         # Draw on the original committed population. Each revised public item
         # also requires its own independent review in the final package.
         products = [{'dataset': result.get('source_dataset', str(root)),
+                     'bound_dataset': str(root), 'production_binding': result.get('production_binding'),
                      'per_template': Counter(row['template_id'] for row in questions)}
                     for root, result, questions, _ in manifests]
         batch_work, _ = batch_quality(products, review_fraction=contract.get('blind_review_fraction', 0),
@@ -677,6 +757,14 @@ def verify_package(root, result, questions, authority, *, batch_work=None, revie
     report = read(root / 'quality_report.json')
     item_ids = {row['item_id'] for row in questions}
     production = report.get('execution_mode') == 'production'
+    binding = None
+    if ref := result.get('production_binding'):
+        from capabilities.dataset_authoring.item_bindings import verify_binding
+
+        try:
+            binding = verify_binding(root, ref)
+        except (KeyError, OSError, TypeError, ValueError) as error:
+            raise InvalidPackage(str(error)) from error
     if production:
         try:
             quality = read(physical_path(result['item_quality']))
@@ -693,19 +781,14 @@ def verify_package(root, result, questions, authority, *, batch_work=None, revie
                 templates = {row['id']: row for row in read(root / 'protocols.json')['templates']}
                 verify_delivery_proofs(quality, questions, {row['item_id']: row for row in authority}, templates,
                                        batch_work=batch_work, review_fraction=review_fraction,
-                                       repaired=result.get('repaired_items', ()))
+                                       repaired=result.get('repaired_items', ()),
+                                       scope=binding['scope'] if binding else None)
                 if any(not matches_version(path, expected)
                        for path, expected in quality.get('verified_sources', {}).items()):
                     raise ValueError('A source or independent review changed after the S5 audit')
             except (OSError, ValueError, KeyError, TypeError) as error:
                 raise InvalidPackage(str(error)) from error
-    if ref := result.get('production_binding'):
-        from capabilities.dataset_authoring.item_bindings import verify_binding
-
-        try:
-            binding = verify_binding(root, ref)
-        except (KeyError, OSError, TypeError, ValueError) as error:
-            raise InvalidPackage(str(error)) from error
+    if binding:
         if (not production or set(binding['item_ids']) != item_ids
                 or quality.get('item_binding_revision') != binding['revision']
                 or any(not row.get('verified_input') for row in quality['checked'])):

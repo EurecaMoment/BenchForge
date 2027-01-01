@@ -2038,6 +2038,39 @@ test('a rejected or unrelated replay cannot exhaust a different repair target', 
   assert.match(notice(),/at right/);
 });
 
+test('a direct S3 replacement counts against the associated quality repair and preserves other shards', t => {
+  const h=harness(),runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.plan();
+  h.agent.status='idle';
+  const run='/workspace/run';
+  const tasks=['left','right'].map(step=>({
+    id:step+'/quality',task_id:step,operation:'supply_counterfactuals',step,target_step:step+'_draft',
+    scope:{items:[step+'_item']},checks:['template_controls'],
+    completion:{tool:'benchforge_pipeline_run',binding:'question_quality_controls',step:step+'_draft',
+      alternatives:[{tool:'benchforge_pipeline_run',binding:'replay_deficient_step',operation:'replace_collection_evidence',
+        step:step+'_source',items:[step+'_item'],requires:['evidence']}],
+      source_actions:[{operation:'inspect_source',tool:'benchforge_scene_evidence',arguments:{task_id:'room',revision:2}}]},
+  }));
+  const receipt=state_rev=>({state:'needs_input',stage:'S5',run,
+    decision:{schema:'benchforge.decision/v2',state_rev,next_action:'repair',due_at:null,
+      certified:2,authored:2,delivered:0,target:2,issues:{},quantity_status:'unmet',
+      recovery_work:{revision:1,progress:[2,2,0],tasks}}});
+  h.receipt('benchforge_pipeline_run',receipt(1));
+  runtime.resumeRecovery(h.agent);
+  const notice=h.agent.inbox.nextTurn.shift();
+  assert.match(notice.content[0].text,/left_source.*evidence.*benchforge_scene_evidence.*right_source/);
+  assert.match(notice.content[0].text,/without asking the user/);
+  h.event('user/message',notice);
+  const bindings={replay_deficient_step:{step:'left_source',evidence:'new.jsonl'}};
+  h.event('tool/call',{name:'benchforge_pipeline_run',callId:'replace',arguments:JSON.stringify({run,bindings})});
+  h.event('tool/result',{message:{source:{callId:'replace'},content:[{type:'text',text:JSON.stringify(receipt(2))}]}});
+  runtime.resumeRecovery(h.agent);
+  const next=h.agent.inbox.nextTurn.shift().content[0].text;
+  assert.match(next,/right_source/);
+  assert.doesNotMatch(next,/left_source/);
+});
+
 test('only net new production coverage renews the idle deadline', () => {
   const h=harness();
   h.event('turn/start',{turn:1});

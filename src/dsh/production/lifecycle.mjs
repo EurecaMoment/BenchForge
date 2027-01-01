@@ -5,7 +5,7 @@ import {waitWithSignal} from '../runtime/cancellation.mjs';
 import {ProductionIncompleteError} from './errors.mjs';
 import {currentReviewSnapshot, reviewSnapshot, reviewNotice, reviewChanges} from './review_snapshot.mjs';
 import {sameWorkspacePath} from './receipts.mjs';
-import {presentationPatch, recoveryUsage} from './recovery_input.mjs';
+import {presentationPatch, recoveryUsage, sourceReplayGuidance, sourceReplays} from './recovery_input.mjs';
 import {recoveryKey, recoveryAttemptKey} from './projection.mjs';
 
 const releasedReviewStates = ['elapsed', 'continued'];
@@ -92,6 +92,13 @@ export function recoveryInstruction(work, view, submitted) {
       for (const field of completion.requires || []) replay[field] = '<revised JSONL path>';
       target = 'bindings.replay_deficient_step=' + JSON.stringify(replay);
     }
+    const alternatives = sourceReplays(completion).map(route => {
+      const replay = {step:route.step};
+      for (const field of route.requires) replay[field] = '<revised JSONL path>';
+      return route.operation + ' for ' + route.items.slice(0, 4).join(', ') +
+        (route.items.length > 4 ? ' (see full items)' : '') + ' via bindings.replay_deficient_step=' + JSON.stringify(replay);
+    });
+    if (alternatives.length) target += '. Available upstream repairs: ' + alternatives.join(' or ');
     const sample = corrections?.[0];
     const failure = sample?.reason || view?.decision?.issues?.[step]?.issue;
     const guidance = failure ? ' Finding: '+String(failure).slice(0,320)+
@@ -129,6 +136,7 @@ export function recoveryInstruction(work, view, submitted) {
   return 'Formal recovery work is ready. '+actions.join('. ')+'. '+
     (view?.run ? 'Resume run '+view.run+'. ' : '')+
     (work.tasks.some(task => task.task_id) ? recoveryUsage + ' ' : '')+
+    (work.tasks.some(task => sourceReplays(task.completion).length) ? sourceReplayGuidance + ' ' : '')+
     (submitted === 0 ? 'No matching submission recorded for this outstanding work. ' :
       'Change the failing input using the saved findings. ')+
     'Use the formal findings as diagnostic data. Choose a feasible task. Test a representative row before regenerating a whole shard. '+

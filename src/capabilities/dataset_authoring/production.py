@@ -1509,7 +1509,7 @@ def package(args, directory, config=None, *, audit=None):
             binding = record_binding(root, original['scope'], original['collections'],
                                      derived_from=original['revision'])
     if binding:
-        args = {**args, '_item_binding_revision': binding['revision'],
+        args = {**args, '_item_binding_revision': binding['revision'], '_quality_scope': original['scope'],
                 '_verified_control_preflight': 'question_controls.json' in original['files']}
     receipts = None
     if report.get('execution_mode') == 'production' or args.get('_workspace') and load_policy(args['_workspace'], args.get('_service_config')).get('execution_mode') == 'production':

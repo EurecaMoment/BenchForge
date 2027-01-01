@@ -3,7 +3,22 @@ import {sameWorkspacePath} from './receipts.mjs';
 export const presentationPatch = 'Presentation fields only, e.g. {stem:"revised wording"}. Keep item_id outside the patch. ' +
   'Keep the same target, truth and option IDs. For a source or scoring conflict replay the affected S4 step with corrected evidence.';
 
-export const recoveryUsage = 'Use bindings={recovery:{state_rev,task_id,value}} alone. For a batch put the array inside recovery, with distinct targets and one binding. Omit value only for automatic replay.';
+export const recoveryUsage = 'For the primary task use bindings={recovery:{state_rev,task_id,value}} alone. For a batch put the array inside recovery, with distinct targets and one binding. Omit value only for automatic replay.';
+
+export const sourceReplayGuidance = 'Choose the smallest repair supported by the current finding. ' +
+  'If a control or wording repair cannot work, use an offered completion.alternatives route directly in bindings.replay_deficient_step, separate from recovery. ' +
+  'For S4 change the object or question parameters on approved observations. For S3 inspect completion.source_actions for another authorized object, view or scene. Reuse approved observations or recapture and register fresh evidence within the capture budget. ' +
+  'Set replaces_evidence_row_id on each new S3 row. Preserve the measurement slot, approved sources, quotas and accepted rows. ' +
+  'Change a failed proposal before retrying. Keep independent review mandatory for replacements. Choose within the frozen contract without asking the user.';
+
+export function sourceReplays(completion) {
+  if (!Array.isArray(completion?.alternatives)) return [];
+  return completion.alternatives.filter(route => route?.tool === 'benchforge_pipeline_run' &&
+    route.binding === 'replay_deficient_step' && typeof route.step === 'string' && route.step &&
+    Array.isArray(route.items) && route.items.length && Array.isArray(route.requires) &&
+    (route.operation === 'revise_question_evidence' && route.requires.includes('question_evidence') ||
+      route.operation === 'replace_collection_evidence' && route.requires.includes('evidence')));
+}
 
 function automaticReplay({operation, completion, target_step}) {
   if (operation === 'replay_questions') return true;
@@ -17,6 +32,11 @@ export function recoveryInput(task) {
   if (operation === 'replay_questions') return {automatic:true, value_shape:'omit value'};
   const automatic = automaticReplay(task);
   const input = automatic ? {automatic:true} : {};
+  const routes = sourceReplays(completion);
+  if (routes.length) {
+    input.alternatives = routes.slice(0, 2).map(({step, requires, items}) =>
+      ({step, requires, items:items.slice(0, 4)}));
+  }
   switch (completion.binding) {
     case 'evidence_by_step':
       if (completion.submission === 'complete_ledger') {
@@ -33,7 +53,8 @@ export function recoveryInput(task) {
       break;
     case 'question_evidence_by_step':
     case 'replay_deficient_step':
-      input.value_shape = 'workspace JSONL path';
+      input.value_shape = task.operation === 'replace_collection_evidence'
+        ? 'workspace JSONL path for replacement S3 observations' : 'workspace JSONL path';
       break;
   }
   return input;
@@ -53,11 +74,20 @@ function replayCorrection(bindings, tasks) {
   const requests = single ? [bindings.replay_deficient_step] : bindings.replay_deficient_steps;
   if (!Array.isArray(requests) || !requests.length)
     return 'Use replay_deficient_steps=[{step,question_evidence}] for a batch.';
+  const routes = tasks.flatMap(t => sourceReplays(t.completion));
   for (const request of requests) {
     if (object(request) && typeof request.step === 'string' && request.step &&
-        Object.keys(request).every(key => ['step','evidence','question_evidence'].includes(key))) continue;
-    const targets = tasks.filter(t => t.completion?.binding === 'replay_deficient_step')
-      .map(t => t.target_step).slice(0, 8);
+        Object.keys(request).every(key => ['step','evidence','question_evidence'].includes(key))) {
+      const route = routes.find(row => row.step === request.step);
+      if (!route || tasks.some(t => t.target_step === request.step && automaticReplay(t))) continue;
+      const invalid = route.requires.some(field => typeof request[field] !== 'string' || !/\.jsonl$/i.test(request[field]));
+      if (invalid || route.operation === 'revise_question_evidence' && Object.hasOwn(request, 'evidence'))
+        return 'Replay ' + route.step + ' with ' + route.requires.join(' and ') + ' as a workspace JSONL path. ' +
+          'Use evidence only on the listed S3 step.';
+      continue;
+    }
+    const targets = [...new Set([...routes.map(route => route.step),
+      ...tasks.filter(t => t.completion?.binding === 'replay_deficient_step').map(t => t.target_step)])].slice(0, 8);
     return 'Use bindings.replay_deficient_step={step,question_evidence} for a revised S4 JSONL or {step,evidence} for S3. ' +
       'Put the source step ID in step, never in the key. Pending sources: ' + JSON.stringify(targets);
   }
@@ -134,6 +164,9 @@ export function recoveryCorrection(args, view) {
     batchBinding = effective;
     if (omitted && automatic) continue;
     let value = ref.value;
+    if (object(value) && sourceReplays(task.completion).some(route => route.step === value.step))
+      return 'Submit the alternative directly as bindings.replay_deficient_step={step,evidence} for S3 ' +
+        'or {step,question_evidence} for S4. Keep recovery for the primary task.';
     if (binding === 'question_evidence_by_step' && Array.isArray(value) && value.length === 1) {
       value = value[0];
     }

@@ -197,7 +197,7 @@ def attach_source_actions(task, plan, state):
         actions.append(_action('find_equivalent_measurement', 'pipeline_catalog',
                                section='template_inventory', executable_only=True,
                                **({'task_ids': tasks} if tasks else {})))
-    if task['operation'] in ('collect_evidence', 'replace_collection_evidence', 'author_questions',
+    if completion.get('alternatives') or task['operation'] in ('collect_evidence', 'replace_collection_evidence', 'author_questions',
                              'repair_questions', 'resolve_question_evidence', 'revise_question_evidence',
                              'revise_execution_plan'):
         scene_receipt = next((state['steps'].get(s['id'], {}).get('result') or {}

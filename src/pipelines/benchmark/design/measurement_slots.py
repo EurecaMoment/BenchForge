@@ -241,13 +241,15 @@ def scope_measurements(plan, state, tasks, bound_slots):
         if grouped:
             scope['groups'] = sorted(grouped)
         affected = selected | {name for name in allowed if links.get(name, {}).get('group_id') in grouped}
-        if task['operation'] == 'replace_collection_evidence':
+        replacement = any(route['operation'] == 'replace_collection_evidence'
+                          for route in task.get('completion', {}).get('alternatives', ()))
+        if task['operation'] == 'replace_collection_evidence' or replacement:
             changed = {links[name]['evidence_id'] for name in selected if links.get(name, {}).get('evidence_id')}
             affected.update(name for name in allowed if links.get(name, {}).get('evidence_id') in changed)
         scope['write_set'] = _slot_subset(assignment, selected)
         scope['recheck_set'] = _slot_subset(assignment, affected)
         scope['measurement_slots'] = scope['write_set']
-        if task['operation'] == 'replace_collection_evidence' and not evidence:
+        if (task['operation'] == 'replace_collection_evidence' or replacement) and not evidence:
             scope['evidence_rows'] = sorted({links[name]['evidence_row_id'] for name in selected
                                              if links.get(name, {}).get('evidence_row_id')})
         identities = sorted({links[name]['evidence_id'] for name in selected if links.get(name, {}).get('evidence_id')})

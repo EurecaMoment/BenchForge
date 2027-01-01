@@ -58,6 +58,8 @@ def work_reference(state, task):
         return None
     key = [state['run_path'], state.get('source_plan'), state.get('contract_rev'),
            task['id'], task['target_step'], task['scope'], task['checks'], completion.get('automatic_bindings')]
+    if completion.get('alternatives'):
+        key.append(completion['alternatives'])
     if completion.get('submission'):
         key.append(completion['submission'])
     queue = state.get('ready_queue', {}).get('items', {})

@@ -1,4 +1,4 @@
-import {recoveryInput, recoveryUsage} from '../production/recovery_input.mjs';
+import {recoveryInput, recoveryUsage, sourceReplayGuidance} from '../production/recovery_input.mjs';
 import {receiptVersion} from './production_notices.mjs';
 import {repeatedResult, resultReference} from './history_results.mjs';
 import path from 'node:path';
@@ -69,8 +69,9 @@ export function receiptMessage(view, createMessage, summarySeq) {
       row.operation === task.operation && row.target_step === task.target_step);
     const report = source?.sources?.item_quality;
     if (typeof report !== 'string' || !run || !task.step || /[\\/]/.test(task.step)) continue;
-    const expected = path.join(run, 'steps', task.step, 'item_quality.json');
-    if (sameWorkspacePath(view.workspace, report, expected)) reports[task.step] = path.join('steps', task.step, 'item_quality.json');
+    const paths = run.startsWith('/') ? path.posix : path;
+    const expected = paths.join(run, 'steps', task.step, 'item_quality.json');
+    if (sameWorkspacePath(view.workspace, report, expected)) reports[task.step] = paths.join('steps', task.step, 'item_quality.json');
   }
   if (Object.keys(reports).length) focus.reports_relative_to_run = reports;
   const remaining = work?.tasks.slice(8) ?? [];
@@ -87,6 +88,7 @@ export function receiptMessage(view, createMessage, summarySeq) {
   const prefix = summarySeq == null ? 'Current production receipt: ' : 'Production receipt at checkpoint: ';
   const text = prefix + JSON.stringify(focus) +
     '. Use the latest decision.recovery_work for full scope and evidence. Keep accepted rows and in-flight jobs.' +
+    (focus.outstanding.some(task => task.alternatives) ? ' ' + sourceReplayGuidance : '') +
     (focus.reports_relative_to_run ?
       ' Read current report issues by item_id for the exact rejection before retrying. A successful tool call does not mean a control passed.' : '') +
     (focus.outstanding.some(task => task.task_id) ?

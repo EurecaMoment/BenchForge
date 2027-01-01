@@ -337,6 +337,33 @@ def test_replay_reuses_only_same_verified_static_packet(tmp_path):
         assert quality.review_receipt(replay, row, None, auth) is None
 
 
+def test_review_lineage_follows_replayed_slots_and_group_dependencies(tmp_path, monkeypatch):
+    from capabilities.evaluation.benchmark import delivery_quality as quality
+
+    monkeypatch.setattr(quality, 'workspace_path', Path)
+    shard = tmp_path / 'steps' / 'questions'
+    parent = shard / 'dataset'
+    current = shard / 'replay-4' / 'dataset'
+    for dataset in (parent, current):
+        dataset.mkdir(parents=True)
+    slots = {'goal:1': {'item_id': 'a', 'evidence_id': 'a0', 'group_id': 'paired'},
+             'goal:2': {'item_id': 'b', 'evidence_id': 'b0', 'group_id': 'paired'},
+             'goal:3': {'item_id': 'c', 'evidence_id': 'c0'}}
+    scope = {'run': 'pipeline:' + str(tmp_path), 'step': 'questions',
+             'plan': 'plan', 'requirement_revision': 1, 'slots': slots}
+    write(parent / 'production-binding.json', {'revision': 'original', 'scope': scope})
+    replaced = {**slots, 'goal:2': {**slots['goal:2'], 'evidence_id': 'b1'}}
+    revision = {**scope, 'slots': replaced, 'quality_parent': 'original'}
+    write(current / 'production-binding.json', {'revision': 'next', 'scope': revision})
+    # A signed answer may only be consulted for the unrelated slot.
+    assert list(quality._static_review_lineage(current, 'c')) == [parent]
+    assert not list(quality._static_review_lineage(current, 'b'))
+    assert not list(quality._static_review_lineage(current, 'a'))
+    for change in ({'quality_parent': 'missing'}, {'quality_parent': 'next'}, {'requirement_revision': 2}):
+        write(current / 'production-binding.json', {'revision': 'next', 'scope': {**revision, **change}})
+        assert not list(quality._static_review_lineage(current, 'c'))
+
+
 def test_static_review_survives_private_run_publication(tmp_path):
     import json
     from database.access import AccessScope

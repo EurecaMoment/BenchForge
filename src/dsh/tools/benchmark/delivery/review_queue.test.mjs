@@ -205,7 +205,7 @@ test('the durable S3 queue auto-resumes a due transient shard without S5 seals',
   checkS3Retry(t, {retryDelay: 60000, timeout: 1000, triggerByEvent: true}));
 
 
-test('S5 review queue commits dispatch state before starting blind reviewers', async () => {
+async function checkReviewDispatch(result, restore = false) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-s5-dispatch-journal-'));
   let cleanup;
   try {
@@ -227,10 +227,18 @@ test('S5 review queue commits dispatch state before starting blind reviewers', a
       run_path:run,
       steps:{package_1:{state:'needs_input',result:{dataset,item_quality:report}}},
     }));
-    assert.equal((await reviewWork(root,{run,plan})).length,1);
+    const work = await reviewWork(root,{run,plan});
+    assert.equal(work.length,1);
+    if (restore) {
+      const {reportRevision, ...packet} = work[0];
+      await saveReviewQueueState(root,{run,plan},{
+        jobs:new Map([[JSON.stringify(packet), {...result, reportRevision}]]),advancePending:true,
+      });
+    }
     const parent = {id:'session-parent',status:'running',session:{header:{id:'session-parent'}}};
     const handlers = new Map();
     let dispatchState;
+    let committed;
     let advances = 0;
     const warnings = [];
     const ctx = {
@@ -243,13 +251,14 @@ test('S5 review queue commits dispatch state before starting blind reviewers', a
       review:async()=>{
         const saved=JSON.parse(await fs.readFile(path.join(run,'.benchforge-s5-review-queue.json'),'utf8'));
         dispatchState=saved.jobs.find(([,job])=>job.state==='dispatching')?.[1]?.state;
-        return {state:'reviewed'};
+        return result;
       },
       advance:async()=>{
-        advances++;
+        committed=await loadReviewQueueState(root,{run,plan});
         const state=JSON.parse(await fs.readFile(path.join(run,'state.json'),'utf8'));
-        state.state='completed';
+        if (result.state === 'reviewed') state.state='completed';
         await fs.writeFile(path.join(run,'state.json'),JSON.stringify(state));
+        advances++;
         return {};
       },
       scopeFor:async()=>({session_id:parent.id,root_path:root}),
@@ -261,15 +270,39 @@ test('S5 review queue commits dispatch state before starting blind reviewers', a
       data:{message:{toolName:'benchforge_pipeline_run'}},
     });
     const deadline=Date.now()+2500;
-    while((!dispatchState||!advances)&&Date.now()<deadline)
+    while(!advances && Date.now()<deadline)
       await new Promise(resolve=>setTimeout(resolve,25));
-    assert.equal(dispatchState,'dispatching',warnings.join('\n'));
+    assert.equal(dispatchState,restore ? undefined : 'dispatching',warnings.join('\n'));
     assert.equal(advances,1,warnings.join('\n'));
+    assert.equal(committed.seals,result.state === 'reviewed' ? 1 : 0);
+    assert.equal(committed.jobs[0][1].state,result.state);
+    assert.equal(committed.jobs[0][1].exhausted,result.exhausted);
+    if (result.state !== 'reviewed') {
+      let saved=await loadReviewQueueState(root,{run,plan});
+      while (saved.advancePending && Date.now() < deadline) {
+        await new Promise(resolve=>setTimeout(resolve,25));
+        saved=await loadReviewQueueState(root,{run,plan});
+      }
+      assert.equal(saved.jobs[0][1].exhaustionReported,true);
+      assert.equal(saved.advancePending,false);
+      handlers.get('session/event')(parent.session,{type:'tool/result',data:{message:{toolName:'benchforge_pipeline_run'}}});
+      await new Promise(resolve=>setTimeout(resolve,80));
+      assert.equal(advances,1);
+    }
   } finally {
     cleanup?.();
     await fs.rm(root,{recursive:true,force:true});
   }
-});
+}
+
+test('S5 review queue commits dispatch state before starting blind reviewers',
+  () => checkReviewDispatch({state:'reviewed'}));
+test('an exhausted independent answer wakes the runner once without counting a seal',
+  () => checkReviewDispatch({state:'review_retry_exhausted'}));
+test('a missing independent handoff can trigger repair after all three attempts',
+  () => checkReviewDispatch({state:'review_missing',attempts:3,exhausted:true}));
+test('restored exhaustion reconciles once without relaunching the reviewer or inventing a seal',
+  () => checkReviewDispatch({state:'review_format_invalid',attempts:3,exhausted:true}, true));
 
 
 test('the durable S3 queue arms a timer before its transient retry deadline', t =>

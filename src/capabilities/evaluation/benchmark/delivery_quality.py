@@ -40,7 +40,7 @@ from service_access.access_scope import current_access, workspace_path
 from storage.artifacts import read, rows, write
 from storage.confined_files import open_write, read_bytes
 from storage.file_lock import file_lock
-from storage.operation_outputs import logical_path, trusted_output_path
+from storage.operation_outputs import logical_path, physical_path, trusted_output_path
 
 REVIEW_FOLDER = Path('.benchforge/item-quality')
 QUALITY_POLICY = 'benchforge.delivery-quality/batch-v5'
@@ -59,10 +59,17 @@ def _control_sample(tid, items, answers):
 
 
 def quality_work(questions, answers, templates, *, variants=None, review_variants=None,
-                 review_fraction=0):
+                 review_fraction=0, inherited=None):
     """Choose reproducible samples within each template."""
     groups = defaultdict(list)
     work = {}
+    inherited = inherited or {}
+
+    def pick(rng, candidates, duty='review'):
+        # Keep the original draw whenever it still covers the required family.
+        selected = rng.choice(candidates)
+        return next((item for item in candidates if inherited.get(item, {}).get(duty)), selected)
+
     for question in questions:
         item = question['item_id']
         gold = answers[item]
@@ -71,7 +78,8 @@ def quality_work(questions, answers, templates, *, variants=None, review_variant
         wording = requires_wording_review(template, presentation, gold['parameters'])
         named_references = isinstance(presentation.get('stem'), str) and internal_reference_mentions(
             presentation, gold['parameters'])
-        work[item] = {'review': False, 'ablation': False, 'control': False}
+        prior = inherited.get(item, {})
+        work[item] = {'review': bool(prior.get('review')), 'ablation': False, 'control': False}
         groups[question['template_id']].append((item, (
             wording, len(question.get('media', ())), len(question.get('assets', ())),
             bool(question.get('interaction')), len(presentation.get('options', ())), bool(named_references),
@@ -82,7 +90,7 @@ def quality_work(questions, answers, templates, *, variants=None, review_variant
         if control is not None:
             work[control]['control'] = True
         named_items = sorted(item for item, shape in rows if shape[-1])
-        work[rng.choice(named_items or items)]['review'] = True
+        work[pick(rng, named_items or items)]['review'] = True
         families = defaultdict(list)
         for item, shape in rows:
             if shape[0]:
@@ -90,10 +98,10 @@ def quality_work(questions, answers, templates, *, variants=None, review_variant
         for shape in sorted(families):
             candidates = families[shape]
             named = sorted(item for item, uses_names in candidates if uses_names)
-            work[rng.choice(named or sorted(item for item, _ in candidates))]['review'] = True
+            work[pick(rng, named or sorted(item for item, _ in candidates))]['review'] = True
         hard = [item for item in items if challenge(answers[item])]
         if hard:
-            item = rng.choice(hard)
+            item = pick(rng, hard, 'ablation')
             # Executable omission controls test the necessary facts and allow
             # any number of redundant public observations of those facts.
             work[item].update(review=True, ablation=not templates[tid].get('reasoning_contract')
@@ -115,15 +123,34 @@ def extend_blind_sample(work, fraction):
             work[item]['review'] = True
 
 
-def delivery_sample(questions, answers, templates, batch_work, review_fraction, repaired):
+def _slot_checks(scope):
+    """Only the certified S4 slot map can route an old duty to a replacement."""
+    if not scope or not scope.get('quality_slots'):
+        return {}
+    return {scope['slots'][slot]['item_id']: duties for slot, duties in scope['quality_slots'].items()}
+
+
+def delivery_sample(questions, answers, templates, batch_work, review_fraction, repaired, *, scope=None):
     """Keep per-shard controls and the union's blind draw on the committed population."""
-    work = quality_work(questions, answers, templates)
+    inherited = _slot_checks(scope)
+    work = quality_work(questions, answers, templates, inherited=inherited)
     if batch_work:
         for item, checks in work.items():
             frozen = batch_work[item]
             checks.update(review=frozen['review'], ablation=frozen['ablation'])
     else:
         extend_blind_sample(work, review_fraction)
+    if inherited:
+        targets = set(_control_targets(questions, answers, inherited).values())
+        for item, checks in work.items():
+            prior = inherited.get(item, {})
+            checks['control'] = item in targets
+            if prior.get('review') or prior.get('ablation'):
+                checks['review'] = True
+            if prior.get('ablation'):
+                if not challenge(answers[item]):
+                    raise ValueError('A replacement cannot drop its required challenge omission review')
+                checks['ablation'] = True
     for item in repaired:
         work[item]['review'] = True
     return work
@@ -296,7 +323,28 @@ def _review_binding(path):
     return cached_file(source, 'review_bindings', lambda: read(source))
 
 
-def _static_review_lineage(root):
+def _review_ancestor(shard, revision, *, before=None):
+    """Resolve a committed S4 predecessor within this shard, regardless of other shards' replay numbers."""
+    if not revision or shard.is_symlink():
+        return None
+    for candidate in [shard, *shard.glob('replay-*')]:
+        name = '0' if candidate == shard else candidate.name.removeprefix('replay-')
+        if not name.isdecimal() or len(name) > 12 or candidate.is_symlink():
+            continue
+        index = int(name)
+        if before is not None and index >= before:
+            continue
+        source = candidate / 'dataset'
+        path = source / 'production-binding.json'
+        if source.is_symlink() or path.is_symlink() or not path.is_file():
+            continue
+        binding = _review_binding(path)
+        if binding.get('revision') == revision:
+            return source, binding, index
+    return None
+
+
+def _static_review_lineage(root, item_id):
     """Locate the source by its binding. Package and authoring replay numbers are independent."""
     parent = root.parent
     if parent.name.startswith('replay-'):
@@ -316,37 +364,52 @@ def _static_review_lineage(root):
             or not isinstance(step, str) or not step or step in ('.', '..') or Path(step).name != step):
         return
     shard = steps / step
+    number = int(number)
     if root.name == 'repaired-dataset':
-        revision = binding.get('derived_from')
-        if not revision or shard.is_symlink():
-            return
         # Only a service-bound derivative can inherit from the exact original S4 revision.
-        candidates = [shard, *shard.glob('replay-*')]
-        for candidate in candidates:
-            index = '0' if candidate == shard else candidate.name.removeprefix('replay-')
-            if not index.isdecimal() or len(index) > 12 or candidate.is_symlink():
-                continue
-            source = candidate / 'dataset'
-            if not (source / 'production-binding.json').is_file():
-                continue
-            original = _review_binding(source / 'production-binding.json')
-            if original.get('revision') == revision:
-                if any(original[field] != binding[field] for field in ('scope', 'collections', 'item_ids')):
-                    return
-                yield source
-                number = index
-                break
-        else:
+        ancestor = _review_ancestor(shard, binding.get('derived_from'))
+        if not ancestor:
             return
+        source, original, number = ancestor
+        if any(original[field] != binding[field] for field in ('scope', 'collections', 'item_ids')):
+            return
+        yield source
     elif parent != shard:
         return
 
-    # Never skip a missing revision, a newer verdict or a change of scope.
-    for index in reversed(range(int(number))):
-        previous = (shard / f'replay-{index}' if index else shard) / 'dataset'
-        if _review_binding(previous / 'production-binding.json')['scope'] != scope:
-            return
+    # Replay numbers are shared by unrelated shards. The committed revision
+    # identifies the direct predecessor even if sequential directories are absent.
+    while number:
+        revision = scope.get('quality_parent')
+        if revision:
+            ancestor = _review_ancestor(shard, revision, before=number)
+            if not ancestor:
+                return
+            previous, original, number = ancestor
+            prior = original['scope']
+            if _review_scope(scope, item_id) != _review_scope(prior, item_id):
+                return
+        else:
+            # Unlinked historical receipts require contiguous, identical scopes.
+            number -= 1
+            previous = (shard / f'replay-{number}' if number else shard) / 'dataset'
+            prior = _review_binding(previous / 'production-binding.json')['scope']
+            if scope != prior:
+                return
         yield previous
+        scope = prior
+
+
+def _review_scope(scope, item_id):
+    common = {key: value for key, value in scope.items()
+              if key not in {'slots', 'quality_slots', 'quality_parent', 'quality_journal'}}
+    slots = [(name, link) for name, link in scope['slots'].items() if link['item_id'] == item_id]
+    if len(slots) != 1:
+        raise ValueError('A review must have one certified measurement slot')
+    group = slots[0][1].get('group_id')
+    members = {name: link for name, link in scope['slots'].items()
+               if link.get('group_id') == group} if group else {}
+    return common, slots[0], members
 
 
 def _previous_static_review(root, question, omitted, authority, access):
@@ -354,7 +417,7 @@ def _previous_static_review(root, question, omitted, authority, access):
     if not authority or 'interaction' in question or authority.get('retained_interaction'):
         return None
     try:
-        for previous in _static_review_lineage(root):
+        for previous in _static_review_lineage(root, question['item_id']):
             key = review_key(previous, question, omitted)
             first = _review_binding(previous / 'quality_report.json').get('item_id_start', 0)
             source = previous / 'authority.jsonl'
@@ -1291,15 +1354,18 @@ def _control_baseline(question, gold, template, policy):
 
 
 def verify_delivery_proofs(quality, questions, answers, templates, *, batch_work=None,
-                           review_fraction=0, repaired=()):
+                           review_fraction=0, repaired=(), scope=None):
     """Reconcile the signed review dependencies and sampled roles with the delivered items."""
     if (quality.get('schema') != QUALITY_POLICY or quality.get('control_policy') != COUNTERFACTUAL_PREFLIGHT
             or not quality.get('source_policy_revision')):
         raise ValueError('S5 needs a current control and review policy receipt')
     sample = quality['sample']
-    required = delivery_sample(questions, answers, templates, batch_work, review_fraction, repaired)
+    required = delivery_sample(questions, answers, templates, batch_work, review_fraction, repaired, scope=scope)
     if set(required) != set(sample) or (batch_work is not None and required != sample):
         raise ValueError('S5 review samples do not match the frozen batch')
+    for item, duties in _slot_checks(scope).items():
+        if any(duties[check] and not sample[item].get(check) for check in ('review', 'ablation', 'control')):
+            raise ValueError(f'{item}: S5 dropped a frozen measurement slot obligation')
     checked = {row['item_id']: row for row in quality['checked']}
     dependencies = {Path(name).name for name in quality.get('verified_sources', {})}
     for question in questions:
@@ -1567,18 +1633,35 @@ def check_control_trial(gold, template, pair, bases, projections, *, receipts, p
                                proofs=proofs, baseline_revision=baseline_revision, control_cache=control_cache)
 
 
-def _control_targets(questions, answers):
+def _control_targets(questions, answers, inherited=None):
     groups = defaultdict(list)
     for row in questions:
         groups[row['template_id']].append(row['item_id'])
-    return {tid: target for tid, items in groups.items()
-            if (target := _control_sample(tid, sorted(items), answers)[0]) is not None}
+    targets = {}
+    for tid, items in groups.items():
+        kept = [item for item in items if inherited and inherited.get(item, {}).get('control')]
+        if kept:
+            if len(kept) != 1 or answers[kept[0]].get('retained_interaction'):
+                raise ValueError(f'{tid}: replacement violates the frozen counterfactual allocation')
+            targets[tid] = kept[0]
+        elif (target := _control_sample(tid, sorted(items), answers)[0]) is not None:
+            targets[tid] = target
+    return targets
 
 
 @with_replay_cache
-def preflight_counterfactuals(questions, answers, templates, receipts, policy, config, *, sibling_pool=None):
+def preflight_counterfactuals(questions, answers, templates, receipts, policy, config, *, sibling_pool=None,
+                             retained=None):
     """Retain successful local draws. Consult earlier shards only for open templates."""
-    result = _preflight_pool(questions, answers, templates, receipts, policy, config)
+    duties = (retained or {}).get('duties', {})
+    inherited = {}
+    if duties:
+        by_item = {checks['item_id']: checks for checks in duties.values()}
+        for item, gold in answers.items():
+            record = (gold.get('quality_input') or {}).get('record', {})
+            slot = (record.get('_collection_admission') or {}).get('slot_id')
+            inherited[item] = duties.get(slot, {}) if slot else by_item.get(item, {})
+    result = _preflight_pool(questions, answers, templates, receipts, policy, config, inherited=inherited)
     if not sibling_pool or not result['issues']:
         return result
     siblings = sibling_pool({row['template_id'] for row in result['issues']})
@@ -1587,7 +1670,7 @@ def preflight_counterfactuals(questions, answers, templates, receipts, policy, c
     shared = {row['template_id'] for row in siblings['questions']}
     anchors = [row for row in questions if row['template_id'] in shared]
     extended = _preflight_pool(anchors, {**siblings['answers'], **answers}, templates, receipts, policy,
-                               config, siblings['questions'])
+                               config, siblings['questions'], inherited=inherited)
     result['replays'].update(extended['replays'])
     # A sibling changes the intervention pool, never the sampled baseline.
     for tid, item in extended['targets'].items():
@@ -1604,10 +1687,10 @@ def preflight_counterfactuals(questions, answers, templates, receipts, policy, c
     return result
 
 
-def _preflight_pool(questions, answers, templates, receipts, policy, config, sibling_questions=()):
+def _preflight_pool(questions, answers, templates, receipts, policy, config, sibling_questions=(), *, inherited=None):
     """Record only pairs that meet the publication checks on certified S4 evidence."""
     projections, proofs, replays = {}, {}, {}
-    targets = _control_targets(questions, answers)
+    targets = _control_targets(questions, answers, inherited)
     sampled = set(targets.values())
     baselines = {row['item_id']: _control_baseline(row, answers[row['item_id']], templates[row['template_id']], policy)
                  for row in questions if row['item_id'] in sampled}
@@ -1794,12 +1877,12 @@ def control_inputs(root, questions, answers, templates, submitted, submitted_bas
                    projections=None, review_variants=None, candidate_questions=(), replay_trial=None, receipt_for=None,
                    control_issues=None, validate_trial=None, verified_roles=None, policy=None, role_proofs=None,
                    saved_controls=None, accepted_controls=None, pair_conflicts=None, control_cache=None,
-                   verified_preflight=False):
+                   verified_preflight=False, inherited=None):
     automatic = root / 'question_controls.json'
     stored = read(automatic) if automatic.is_file() else {}
     if control_cache is not None and verified_preflight and trusted_output_path(automatic):
         control_cache.update(stored.get('replays', {}))
-    targets = _control_targets(questions, answers)
+    targets = _control_targets(questions, answers, inherited)
     sampled = set(targets.values())
     baselines = {row['item_id']: _control_baseline(row, answers[row['item_id']], templates[row['template_id']], policy)
                  for row in questions if row['item_id'] in sampled and row['template_id'] in templates}
@@ -1962,16 +2045,17 @@ def load_submitted_controls(value, root, issues=None, *, answers=None, target_id
     return controls, bases
 
 
-def _quality_resume(cache_path):
+def _quality_resume(cache_path, *, readonly=False):
     previous, controls = {}, {}
     if cache_path.is_symlink():
         raise PermissionError('Item-quality journal must be a private regular file')
-    if cache_path.is_file():
+    if cache_path.is_file() and not readonly:
         with cache_path.open('rb+') as stream:
             if stream.seek(0, os.SEEK_END) > 0:
                 stream.seek(-1, os.SEEK_END)
                 if stream.read(1) != b'\n':
                     stream.write(b'\n')
+    if cache_path.is_file():
         with cache_path.open(encoding='utf-8') as stream:
             for line in stream:
                 try:
@@ -2013,6 +2097,21 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
     control_receipt = partial(try_control_receipt, receipts)
     cache_path = Path(directory) / '.item-quality-resume.jsonl'
     previous, saved_controls = _quality_resume(cache_path)
+    local_checks, local_controls = set(previous), set(saved_controls)
+    scope = args.get('_quality_scope') or {}
+    inherited = _slot_checks(scope)
+    # Replay creates a new package directory. Only consider the previous
+    # private journal as a cache, never as a current attestation.
+    if inherited and scope.get('quality_journal'):
+        parent = physical_path(scope['quality_journal'])
+        if parent != cache_path and trusted_output_path(parent) and trusted_output_path(cache_path):
+            checks, controls = _quality_resume(parent, readonly=True)
+            for item, requirement in inherited.items():
+                if requirement.get('unchanged') and item == requirement['item_id']:
+                    if item in checks:
+                        previous.setdefault(item, checks[item])
+                    if item in controls:
+                        saved_controls.setdefault(item, controls[item])
     control_cache = {}
     if trusted_output_path(cache_path):
         for entry in saved_controls.values():
@@ -2024,12 +2123,13 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                                              projections=projections, policy=policy, role_proofs=role_proofs,
                                              saved_controls=saved_controls, accepted_controls=accepted_controls,
                                              pair_conflicts=pair_conflicts, control_cache=control_cache,
+                                             inherited=inherited,
                                              verified_preflight=args.get('_verified_control_preflight', False),
                                              candidate_questions=candidates, replay_trial=replay_trial,
                                              receipt_for=control_receipt, control_issues=control_issues,
                                              validate_trial=validate_trial, verified_roles=verified_roles)
     work = delivery_sample(questions, answers, templates, args.get('_batch_work'),
-                           args.get('_review_fraction', 0), args.get('_repaired_items') or ())
+                           args.get('_review_fraction', 0), args.get('_repaired_items') or (), scope=scope)
     variants = {key: pair for key, pair in variants.items() if key in work and work[key]['control']
                 and valid_control_pair(pair, answers[key]['template_id'])}
     if batch_errors:
@@ -2069,7 +2169,8 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
     count = 0
     with cache_path.open('a', encoding='utf-8', newline='\n') as journal:
         for item, entry in accepted_controls.items():
-            if entry != saved_controls.get(item) and (entry['roles'] or entry.get('replays') or item in saved_controls):
+            if ((item not in local_controls or entry != saved_controls.get(item))
+                    and (entry['roles'] or entry.get('replays') or item in saved_controls)):
                 journal.write(json.dumps({'item_id': item, 'controls': entry}, ensure_ascii=False, allow_nan=False) + '\n')
                 count += 1
         if count:
@@ -2160,6 +2261,9 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                                         authored_controls=accepted_controls.get(key, {}).get('roles', {}),
                                         control_cache=control_cache)
                     versions = result.pop('_source_versions')
+                # Each revision is the immediate predecessor for the next replay.
+                # Carry forward only cache hits verified against the current inputs.
+                if not reuse or key not in local_checks:
                     entry = {'binding': binding, 'versions': versions, 'result': result}
                     journal.write(json.dumps({'item_id': key, 'check': entry}, ensure_ascii=False, allow_nan=False) + '\n')
                     count += 1

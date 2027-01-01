@@ -4,6 +4,7 @@ import {projectToolResult} from './result_projection.mjs';
 import {visible, parse, patch} from './projection_helpers.mjs';
 import {z} from 'zod';
 import {historicalReplacement, sameWorkspacePath} from './receipts.mjs';
+import {sourceReplays} from './recovery_input.mjs';
 import {canonicalToolName} from '../tools/invocation/identifiers.mjs';
 import {isProductionRequest, isNewProductionRequest, isAppendProductionRequest, productionRequestSettings} from './request.mjs';
 import {ReviewSnapshot, reviewChanges} from './review_snapshot.mjs';
@@ -108,17 +109,18 @@ function submission(state, name, raw) {
   if (rounds.key !== recoveryKey(agentId, view, work)) return;
   const recovery = args.bindings.recovery;
   const references = Array.isArray(recovery) ? recovery : [recovery];
+  const replays = Array.isArray(args.bindings.replay_deficient_steps)
+    ? args.bindings.replay_deficient_steps : [args.bindings.replay_deficient_step];
   const ids = work.tasks.filter(({completion,scope,task_id,valid_from}) => {
     const {binding,step} = completion;
     if (completion.tool !== name) return false;
     if (task_id && references.some(ref => ref?.task_id === task_id && Number.isSafeInteger(ref.state_rev) &&
         ref.state_rev >= (valid_from ?? view.decision.state_rev) && ref.state_rev <= view.decision.state_rev))
       return true;
+    if (sourceReplays(completion).some(route => replays.some(row => row?.step === route.step &&
+        route.requires.every(field => typeof row[field] === 'string' && row[field])))) return true;
     const value = args.bindings[binding];
-    if (binding === 'replay_deficient_step') {
-      const batch = args.bindings.replay_deficient_steps;
-      return value?.step === step || Array.isArray(batch) && batch.some(row => row?.step === step);
-    }
+    if (binding === 'replay_deficient_step') return replays.some(row => row?.step === step);
     if (!value || typeof value !== 'object') return false;
     if (binding === 'question_quality_controls' && scope.items?.length)
       return scope.items.some(item => Object.hasOwn(value,item));
