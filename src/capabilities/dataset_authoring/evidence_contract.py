@@ -8,7 +8,7 @@ import zipfile
 
 from capabilities.dataset_authoring.replay_cache import cached_file, version
 from service_access.access_scope import current_access, workspace_path
-from service_access.production_receipts import retained_references
+from service_access.production_receipts import inventory_paths, retained_references
 from storage.confined_files import open_read
 
 OBSERVATION_PREFIX = "capture-observation-v1:"
@@ -103,6 +103,14 @@ def _certificate(receipt, ref):
     return cert
 
 
+def calibrated_static_images(receipt):
+    """RGB and calibration must both belong to the accepted capture directory."""
+    capture = Path(receipt['source_directory']) / 'capture'
+    files = inventory_paths(receipt)
+    return {path for path in files if path.parent == capture
+            and re.fullmatch(r'view_[0-9]+[.]png', path.name) and path.with_suffix('.json') in files}
+
+
 def observation_sources(record, base, receipt):
     """Bind each original capture path or exact retained RGB copy and its optional export."""
     provenance = record.get('provenance') or {}
@@ -117,7 +125,7 @@ def observation_sources(record, base, receipt):
         if ref is None:
             file = path.resolve()
             capture = Path(receipt['source_directory']).resolve() / 'capture'
-            if not file.is_relative_to(capture) or str(file) not in receipt.get('artifacts', []):
+            if not file.is_relative_to(capture) or file not in inventory_paths(receipt):
                 raise ValueError(f'Public media entry {index + 1} is not an accepted capture RGB. '
                                  'For a static view, supply its accepted view_index or ordered view_indices '
                                  'without media, or list exact accepted capture paths. For native trajectories, '
@@ -225,7 +233,7 @@ def _static_rgb(row, origin, base, receipt, index):
     """Resolve a static view and verify any supplied copy against the exact accepted RGB."""
     relative = f'capture/view_{index}.png'
     native = Path(receipt['source_directory']) / relative
-    if str(native) not in receipt.get('artifacts', ()):
+    if native not in inventory_paths(receipt):
         raise ValueError(f'View {index} is absent from the accepted capture inventory')
     observation = row.get('observation')
     if not isinstance(observation, dict):
@@ -308,7 +316,7 @@ def capture_observation(row, base, receipt, *, origin=None):
         for name in media:
             if re.fullmatch(r'capture/view_[0-9]+[.]png', name):
                 native = Path(receipt['source_directory']) / name
-                if str(native) in receipt.get('artifacts', ()):
+                if native in inventory_paths(receipt):
                     local = Path(base) / name
                     if local.exists() and local.resolve() != native:
                         def verify():

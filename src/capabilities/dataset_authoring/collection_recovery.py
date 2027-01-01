@@ -701,7 +701,7 @@ def _route(episode, cache):
 
 def _public_viewpoints(receipt, record, base, cache):
     """Count certified camera poses rather than render jobs or renamed media."""
-    from service_access.production_receipts import retained_references
+    from service_access.production_receipts import inventory_paths, retained_references
 
     refs = retained_references(record['provenance'])
     certified = {(row['batch_id'], row['job_id'], row['view_id']): row['frame']
@@ -713,12 +713,12 @@ def _public_viewpoints(receipt, record, base, cache):
             frame = certified.get((ref['batch_id'], ref['job_id'], ref['view_id']), {})
             matrix = frame.get('camera_world')
         else:
-            metadata = str((Path(base) / media).resolve().with_suffix('.json'))
-            if metadata not in receipt.get('artifacts', ()):
+            metadata = (Path(base) / media).resolve().with_suffix('.json')
+            if metadata not in inventory_paths(receipt):
                 continue
-            key = ('view_calibration', metadata)
+            key = ('view_calibration', str(metadata))
             if key not in cache:
-                document = json.loads(Path(metadata).read_bytes())
+                document = json.loads(metadata.read_bytes())
                 camera = document.get('camera', {})
                 saved = camera.get('T_world_camera_usd')
                 cache[key] = list(zip(*saved)) if saved and camera.get('matrix_layout') == 'usd_row_vectors' else None

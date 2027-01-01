@@ -9,7 +9,7 @@ from capabilities.dataset_authoring.question_writing import parameter_spec
 from capabilities.dataset_authoring.replay_cache import cached_file
 from capabilities.task_catalog.execution_support import fixed_program
 from service_access.access_scope import current_access, workspace_path
-from service_access.production_receipts import retained_references
+from service_access.production_receipts import inventory_paths, retained_references
 from storage.artifacts import read, select
 
 
@@ -149,7 +149,7 @@ def declared_template(row, base, receipt):
     if not row.get('admission_selector') or not origin.get('path'):
         return None
     path = (Path(base) / origin['path']).resolve()
-    if str(path) in receipt.get('artifacts', ()):
+    if path in inventory_paths(receipt):
         load = lambda: read(path)
     else:
         if current_access() is None:

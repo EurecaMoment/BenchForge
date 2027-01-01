@@ -1,9 +1,13 @@
 """Budget and receipt decisions inside the existing exclusive run / CAS boundary."""
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from uuid import uuid4
 
+from capabilities.dataset_authoring.control_files import CONTROL_ROLES, read_control_file, unwrap_control_pair
+from pipelines.benchmark.execution.bindings import binding_roots
 from pipelines.benchmark.execution.candidate_pool import coverage_gap
+from pipelines.benchmark.execution.recovery_reference import bound_slots
 from pipelines.benchmark.execution.recovery_tasks import awaits_external_input, control_roles, package_action
 
 
@@ -119,6 +123,117 @@ def _repair_route(step, result, findings):
     return ['collection']
 
 
+def _submitted_controls(value, workspace):
+    """Resolve item and role addresses only. Validation owns the actual evidence."""
+    cache = {}
+    parent = Path(workspace)
+    if isinstance(value, str):
+        try:
+            value, parent = read_control_file(workspace, value, cache)
+        except (OSError, ValueError, RuntimeError):
+            return {}
+    if not isinstance(value, dict):
+        return {}
+    roles = {}
+    for item, pair in value.items():
+        try:
+            if isinstance(pair, dict) and pair.keys() == {'path'}:
+                pair = pair['path']
+            if isinstance(pair, str):
+                pair, _ = read_control_file(workspace, parent / pair, cache)
+            roles[item] = set(unwrap_control_pair(item, pair))
+        except (OSError, ValueError, RuntimeError):
+            # A malformed pair belongs to this item alone.
+            roles[item] = set(CONTROL_ROLES)
+    return roles
+
+
+def _charge_package(previous, check, route):
+    total = previous.get('total', 0) + 1
+    repeated = previous.get('repeated', 0) + 1 if check == previous.get('check') else 1
+    current = {'total': total, 'repeated': repeated, 'check': check}
+    tried = previous.get('reroutes', [])
+    if repeated >= 3 or total > 6 or tried:
+        current['exhausted'] = route in tried or total > 7
+        current['reroutes'] = tried if current['exhausted'] else [*tried, route]
+    return current
+
+
+def _replayed_slots(state, source, revision):
+    """Resolve upstream deltas against the pre-replay map before item IDs can change."""
+    if not revision:
+        return set()
+    replay = next((row for row in reversed(state.get('targeted_replays', ()))
+                   if row['revision'] == revision), {})
+    items = set(replay.get('affected_items', ()))
+    rows = set(replay.get('replaced_evidence_rows', ()))
+    previous = state.get('quality_slots', {}).get(source, {}).get('links', {})
+    return {slot for slot, link in previous.items()
+            if link.get('item_id') in items or link.get('evidence_row_id') in rows}
+
+
+def _package_attempts(state, step, result, previous, findings, route, submission, workspace, replay):
+    """A package report repeats outstanding findings, including untouched siblings."""
+    roots = binding_roots(step.get('arguments', {}).get('dataset'))
+    source = roots[0] if len(roots) == 1 else None
+    slots = bound_slots(state, source) if source else {}
+    by_item = {}
+    for name, link in slots.items():
+        item = link['item_id']
+        # Ambiguous links carry no authority. Keep only the explicit item scope.
+        by_item[item] = (name, link) if item not in by_item else None
+
+    patches = (submission.get('item_repairs') or {}).get(source, {})
+    controls = _submitted_controls(submission.get('question_quality_controls'), workspace)
+    changed = _replayed_slots(state, source, replay).intersection(slots)
+    scoped = bool(controls or patches or changed)
+    attempts = previous.get('obligations', {}).copy()
+    pending = {}
+    for row in findings:
+        item = row.get('item_id')
+        action = package_action(result, row)
+        if not action or not isinstance(item, str) or not item:
+            continue
+        check = row.get('check') or ''
+        required, _ = control_roles(row)
+        target = by_item.get(item)
+        if target:
+            slot, link = target
+            # A new certified source changes the premise. A new file, public
+            # item label or binding revision shared by the shard does not.
+            source_id = link.get('evidence_id') or link.get('evidence_row_id')
+            identity = ['slot', slot, link['template_id'], source_id, action[0], check]
+            retry = [action[0]]
+        else:
+            # Without a frozen slot, bound attempts to the explicit item.
+            # The existing package-level strategy remains a possible reroute.
+            identity = ['item', item]
+            retry = route
+            if not row.get('required') and not row.get('verified_roles'):
+                required = []
+        for role in required or [None]:
+            key = json.dumps([*identity, role], separators=(',', ':'))
+            if key in pending:
+                continue
+            current = attempts.get(key, {})
+            if action[1] == 'question_quality_controls':
+                touched = item in controls and (role is None or role in controls[item])
+            else:
+                touched = item in patches
+            if not scoped or touched or (target and target[0] in changed):
+                current = _charge_package(current, check, retry)
+                attempts[key] = current
+            pending[key] = (item, check, current)
+    if not pending:
+        return None
+    blocked = {(item, check) for item, check, row in pending.values() if row.get('exhausted')}
+    available = {(item, check) for item, check, row in pending.values() if not row.get('exhausted')}
+    if blocked - available:
+        result['exhausted_repairs'] = [list(pair) for pair in sorted(blocked - available)]
+    stalled = all(row.get('reroutes') for _, _, row in pending.values())
+    return attempts, stalled, bool(available)
+
+
 def _local_attempts(previous, findings, route):
     """Charge a failed predicate once, independently of sibling rows and counters."""
     pending = {}
@@ -142,10 +257,16 @@ def _local_attempts(previous, findings, route):
         last = attempts.get(key, {})
         repeated = last.get('repeated', 0) if last.get('checks') == checks else 0
         attempts[key] = {**last, 'checks': checks, 'repeated': repeated + 1, 'total': last.get('total', 0) + 1}
-    return attempts, [attempts[key] for key in pending]
+    active = [attempts[key] for key in pending]
+    stalled = all(row['repeated'] >= 3 or row['total'] > 6 for row in active)
+    available = any(not row.get('rerouted') for row in active)
+    if stalled:
+        for row in active:
+            row['rerouted'] = True
+    return attempts, stalled, available
 
 
-def track_repair_progress(state, step, result):
+def track_repair_progress(state, step, result, *, submission=None, workspace='.'):
     """Bound rejected revisions using durable gains from validator receipts."""
     if step['uses'] not in ('collection.validate', 'templates.produce', 'data.package'):
         return
@@ -189,21 +310,27 @@ def track_repair_progress(state, step, result):
     # Never renew a tried route by rotating error codes, targets or filenames.
     already_stalled = not improved and 'reroute_available' in previous
     route = _repair_route(step, result, findings)
-    local = _local_attempts(previous, findings, route)
+    if step['uses'] == 'data.package':
+        revision = state.get('replay_step_revisions', {}).get(name)
+        if revision:
+            entry['replay_revision'] = revision
+        replay = revision if revision != previous.get('replay_revision') else None
+        local = _package_attempts(state, step, result, previous, findings, route, submission or {}, workspace, replay)
+    else:
+        local = _local_attempts(previous, findings, route)
     stalled = already_stalled or entry['repeated'] >= 3 or entry['without_gain'] >= 6
     if local:
-        entry['obligations'], active = local
-        # Keep independent work moving. A change in aggregate progress cannot
-        # renew a spent route, and a new row never inherits another row's debt.
-        stalled = all(row['repeated'] >= 3 or row['total'] > 6 for row in active)
+        # Keep independent work moving. Only the currently affected obligations
+        # can stop the shard, even after progress on unrelated siblings.
+        entry['obligations'], stalled, available = local
         if stalled:
-            entry['reroute_available'] = any(not row.get('rerouted') for row in active)
-            for row in active:
-                row['rerouted'] = True
-    if stalled and not local:
+            entry['reroute_available'] = available
+    elif stalled:
         tried = previous.get('reroutes', [route]) if already_stalled else []
         entry['reroute_available'] = route not in tried and entry['without_gain'] <= 6
         entry['reroutes'] = [*tried, route] if entry['reroute_available'] else tried
+    if not local and previous.get('obligations'):
+        entry['obligations'] = previous['obligations']
     if stalled:
         summary = {k: v for k, v in entry.items() if k != 'obligations'}
         result.update(repair_stalled=summary, wait_for='input_revision',

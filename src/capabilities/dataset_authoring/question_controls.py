@@ -138,17 +138,16 @@ def static_view_trials(record, receipt):
     refs = record['question_spec'].get('observation_inputs') or ()
     if sum(ref.get('source') == 'assets' and ref.get('role') == 'target_reference' for ref in refs) != 1:
         return
-    capture = Path(receipt['source_directory']) / 'capture'
-    artifacts = set(receipt.get('artifacts', ()))
-    approved = {name for name in artifacts
-                if Path(name).parent == capture and re.fullmatch(r'view_[0-9]+[.]png', Path(name).name)
-                and str(Path(name).with_suffix('.json')) in artifacts}
+    from capabilities.dataset_authoring.evidence_contract import calibrated_static_images
+
+    approved = calibrated_static_images(receipt)
     media = record['media']
-    if len(set(media)) != 2 or not set(media) <= approved:
+    selected = set(map(Path, media))
+    if len(selected) != 2 or not selected <= approved:
         return
-    for image in sorted(approved - set(media)):
-        yield 'view_substitution', [media[0], image]
-        yield 'view_substitution', [image, media[1]]
+    for image in sorted(approved - selected):
+        yield 'view_substitution', [media[0], str(image)]
+        yield 'view_substitution', [str(image), media[1]]
 
 
 

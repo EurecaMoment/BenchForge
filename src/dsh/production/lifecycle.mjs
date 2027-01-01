@@ -5,13 +5,14 @@ import {waitWithSignal} from '../runtime/cancellation.mjs';
 import {ProductionIncompleteError} from './errors.mjs';
 import {currentReviewSnapshot, reviewSnapshot, reviewNotice, reviewChanges} from './review_snapshot.mjs';
 import {sameWorkspacePath} from './receipts.mjs';
-import {presentationPatch, recoveryUsage, sourceReplayGuidance, sourceReplays} from './recovery_input.mjs';
+import {presentationPatch, recoveryUsage, repairSample, sourceReplayGuidance, sourceReplays} from './recovery_input.mjs';
 import {recoveryKey, recoveryAttemptKey} from './projection.mjs';
 
 const releasedReviewStates = ['elapsed', 'continued'];
 const releasedOrApprovedReviewStates = ['elapsed', 'continued', 'approved'];
 const closedReviewStates = ['paused', 'waiting_user', 'needs_input', 'superseded'];
 const waitingReviewStates = [...closedReviewStates, 'check_failed'];
+const managementReminderInterval = 6;
 
 
 export function actionableRecovery(view, review=view?.review) {
@@ -63,14 +64,16 @@ export function recoveryInstruction(work, view, submitted) {
       '). Resume benchforge_pipeline_run on the existing run ' + view.run +
       ' to dispatch them before revisiting old repair findings. Read the resulting receipt for remaining gaps.';
   }
-  const actions = work.tasks.slice(0, 8).map(({operation, step, completion, scope, checks, corrections}) => {
+  const actions = work.tasks.slice(0, 8).map(({operation, step, completion, scope, checks, corrections, repair_stalled}) => {
     const missing = Object.entries(scope?.missing || {}).slice(0, 6)
       .map(([template, count]) => template+' x '+count).join(', ');
     const affected = ['items','rows','groups','evidence_rows'].flatMap(field =>
       scope?.[field]?.length ? [field+'='+scope[field].length] : []);
-    if (scope?.write_set) {
-      const slots=Object.values(scope.write_set).flat();
-      affected.push('write slots '+slots.slice(0,8).join(', ')+(slots.length>8?' (see full write_set)':''));
+    const visible = repairSample(scope ?? {}, 8);
+    if (visible.write_set) {
+      const slots = Object.values(visible.write_set).flat();
+      affected.push('write slots '+slots.join(', ')+(visible.scope_partial?' (see full write_set)':''));
+      if (visible.item_slots) affected.push('item to slot ' + JSON.stringify(visible.item_slots));
     }
     const detail = [missing, ...affected, ...(checks || []).slice(0, 3)].filter(Boolean).join(', ');
     let target = completion.binding+' for '+completion.step;
@@ -78,13 +81,15 @@ export function recoveryInstruction(work, view, submitted) {
     if (completion.binding === 'item_repairs')
       target = 'bindings.item_repairs[' + completion.step + '][item_id]. ' + presentationPatch;
     if (completion.binding === 'question_quality_controls') {
-      const roles = Object.entries(scope?.required_controls || {});
+      const roles = Object.entries(visible.required_controls || {});
       target = 'bindings.question_quality_controls[item_id] with distinct changed and invariant records';
       if (roles.length) {
         const examples = roles.slice(0, 4).map(([item, required]) => item+'='+required.join('+'));
         target += '. Outstanding roles: '+examples.join(', ')+
-          (roles.length > examples.length ? ' (see scope.required_controls for all items)' : '')+
+          (Object.keys(scope.required_controls).length > examples.length ? ' (see scope.required_controls for all items)' : '')+
           '. Keep verified roles. Use a direct pair or a file containing the pair for that item.';
+        const verified = Object.entries(visible.verified_controls || {}).slice(0, 4);
+        if (verified.length) target += ' Verified: ' + verified.map(([item, roles]) => item+'='+roles.join('+')).join(', ') + '.';
       }
     }
     if (completion.binding === 'replay_deficient_step') {
@@ -99,6 +104,12 @@ export function recoveryInstruction(work, view, submitted) {
         (route.items.length > 4 ? ' (see full items)' : '') + ' via bindings.replay_deficient_step=' + JSON.stringify(replay);
     });
     if (alternatives.length) target += '. Available upstream repairs: ' + alternatives.join(' or ');
+    if (repair_stalled) {
+      const count = repair_stalled.without_gain;
+      target += ' This step stalled' + (count > 0 ? ' after ' + count + ' attempt(s) without gain' : '') + '. ' +
+        (repair_stalled.reroute_available ? 'Choose a different supported approach using the current scope.' :
+          'Check the current decision for independent work before retrying.');
+    }
     const sample = corrections?.[0];
     const failure = sample?.reason || view?.decision?.issues?.[step]?.issue;
     const guidance = failure ? ' Finding: '+String(failure).slice(0,320)+
@@ -430,6 +441,36 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       return true;
     },signal);
   }
+  // A model turn can contain arbitrarily many tool steps. Offer a correction
+  // while the turn is live, without spending a recovery attempt or forcing a route.
+  function managementNotice(agent, state, review) {
+    const {management, view} = state;
+    if (!management || management.edits < managementReminderInterval || !view.running || view.workflowTurn !== view.turn ||
+        state.subagent || !view.active || view.serviceBlock || view.pendingCaptures.length ||
+        ['completed','paused','waiting','waiting_user','waiting_capture','interrupted','failed',
+          'blocked','budget_exhausted','plan_superseded'].includes(view.state) ||
+        review && !releasedOrApprovedReviewStates.includes(review.state) ||
+        awaitingReceipt(view) || hasPendingWait(agent) || waitingForWork(agent, view) ||
+        Object.keys(state.calls).length) return;
+    // Back off exponentially if the same loop continues. The projection
+    // records admitted notice keys, including after a host restart.
+    const level = Math.floor(Math.log2(management.edits / managementReminderInterval));
+    const key = JSON.stringify(['benchforge/management', management.start, level]);
+    if (state.notices.includes(key) || pendingNotice(agent, key)) return;
+    let action = 'Choose a substantive next action from the saved plan and current receipt.';
+    if (!view.plan) {
+      action = 'Inspect any missing contract or evidence, then validate the draft with benchforge_pipeline_plan.';
+    } else if (actionableRecovery(view, review)) {
+      action = 'Choose an outstanding recovery task or a supported alternative in the latest recovery_work.';
+    } else if (view.decision?.ready?.length) {
+      action = 'Resume the ready steps with benchforge_pipeline_run on the current run.';
+    }
+    return notice('benchforge/production-continue', key,
+      'Repeated task tracking edits have produced no production progress. ' + action +
+      ' Keep the user constraints. If a prerequisite is missing, identify it from the receipts.',
+      {receiptVersion:receiptVersion(view)});
+  }
+
   /** Verify reviews when the Agent proceeds to the next step, attaching only executable event notifications. */
   async function preStep({agent,signal},next) {
     if(disposed)return next();
@@ -467,9 +508,15 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       return view.state!=='completed' || !productionNotices.has(kind) ||
         message.source?.newRequest===true || message.source?.completedDelivery===true&&!view.delivered;
     });
+    const appendReview = authoritative || view.review;
+    if (!observed?.reviewUnavailable && !messages.some(message =>
+        message.source?.kind === 'user' || message.source?.capture || message.source?.review ||
+        message.source?.preparationReady || message.source?.kind === 'benchforge/production-continue')) {
+      const reminder = managementNotice(agent, state, appendReview);
+      if (reminder) messages.push(reminder);
+    }
     // An append may have superseded a valid production with an incomplete
     // selector-only plan. Only the runner can authorize restoring the contract.
-    const appendReview = authoritative || view.review;
     if (view.active && !state.subagent && state.requestAction === 'append' &&
         view.run && view.plan && !view.serviceBlock && view.state !== 'completed' &&
         view.decision?.next_action === 'plan_superseded' &&

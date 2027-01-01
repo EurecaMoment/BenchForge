@@ -2,7 +2,8 @@
 from hashlib import blake2s
 import json
 
-from storage.operation_outputs import logical_value
+from capabilities.dataset_authoring.item_bindings import verify_binding
+from storage.operation_outputs import logical_path, logical_value
 
 
 BINDINGS = {
@@ -16,6 +17,22 @@ BINDINGS = {
     'replace_collection_evidence': 'replay_deficient_step',
     'revise_question_evidence': 'replay_deficient_step',
 }
+
+
+def bound_slots(state, step):
+    """Use the same frozen S4 identities for retry accounting and recovery handles."""
+    receipt = state.get('steps', {}).get(step, {})
+    result = receipt.get('result') or {}
+    if receipt.get('state') != 'completed' or not result.get('production_binding') or not state.get('run_path'):
+        return {}
+    try:
+        # Bindings record the published identity, even while files are staged privately.
+        run = 'pipeline:' + logical_path(state['run_path']).as_posix()
+        binding = verify_binding(result['dataset'], result['production_binding'], run=run, step=step)
+    except (KeyError, OSError, ValueError):
+        # Keep the finding's explicit item IDs when the previous binding has expired.
+        return {}
+    return binding['scope'].get('slots', {})
 
 
 def _key(prefix, value):

@@ -79,6 +79,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check out simulator deployment contracts
         run: git submodule update --init --depth 1 third_party/IsaacSim4A100 third_party/FastTrellis2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: src/dsh/package-lock.json
+      - name: Install DSH for cross-runtime production tests
+        run: npm ci --ignore-scripts --prefix src/dsh
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

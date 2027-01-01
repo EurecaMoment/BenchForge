@@ -36,6 +36,7 @@ from capabilities.dataset_authoring.source_binding import (
 from capabilities.task_catalog.execution_support import PUBLIC_PROGRAM_IDS, execution_template_id
 from capabilities.dataset_authoring.trajectory_evidence import item_episode_options, validate_native_episode
 from capabilities.dataset_authoring.answer_scoring import score
+from capabilities.evaluation.benchmark.control_diagnostics import control_cause
 from service_access.access_scope import current_access, workspace_path
 from storage.artifacts import read, rows, write
 from storage.confined_files import open_write, read_bytes
@@ -1309,10 +1310,11 @@ def item_origins(authority, pair):
 
 class QualityWorkRequired(ValueError):
     def __init__(self, check, required, detail=None, *, findings=None, recovery=None, verified_roles=(),
-                 format_fields=(), pair_conflict=False):
+                 format_fields=(), pair_conflict=False, role_diagnostics=None):
         self.check, self.required = check, required
         self.findings, self.recovery = findings, recovery
         self.verified_roles = list(verified_roles)
+        self.role_diagnostics = role_diagnostics or {}
         self.pair_conflict = pair_conflict
         self.format_fields = list(format_fields)
         super().__init__(detail or f'{check}: {required}')
@@ -1608,7 +1610,8 @@ def verify_control_pair(gold, template, source, pair, bases, projections, *, rec
         required = [role for role in CONTROL_ROLES if role in failures]
         verified = [role for role in evidence if role not in failures]
         raise QualityWorkRequired('template_controls', required, ' '.join(failures[role] for role in required),
-                                  verified_roles=verified)
+                                  verified_roles=verified,
+                                  role_diagnostics={role: control_cause(failures[role]) for role in required})
     if evidence['changed'] == evidence['invariant']:
         raise QualityWorkRequired('template_controls', list(CONTROL_ROLES),
                                   'Counterfactual controls need distinct evidence or parameter bindings. '
@@ -1719,6 +1722,7 @@ def _preflight_pool(questions, answers, templates, receipts, policy, config, sib
                                 proofs=role_proofs, baseline_revision=baselines[item], control_cache=replays)
         except QualityWorkRequired as error:
             rejected[item] = {'check': error.check, 'required': error.required, 'issue': str(error),
+                              **({'role_diagnostics': error.role_diagnostics} if error.role_diagnostics else {}),
                               **({'pair_conflict': True} if error.pair_conflict else {}),
                               **({'verified_roles': error.verified_roles} if error.verified_roles else {})}
             if error.verified_roles:
@@ -1755,7 +1759,7 @@ class _ControlCandidate:
     source_item: str | None = None
 
 
-def _admit_controls(gold, template, layers, validate_trial, issues, baseline, proofs):
+def _admit_controls(gold, template, layers, validate_trial, issues, baseline, proofs, diagnostics):
     """Validate the newest proposal per role, falling back only on failed roles."""
     pending = {}
     for layer in layers:
@@ -1765,6 +1769,8 @@ def _admit_controls(gold, template, layers, validate_trial, issues, baseline, pr
             if not valid_control_record(candidate.record, template['id']):
                 if candidate.authored:
                     issues.append(f"{role}: expected template_id {template['id']} and native replay provenance.")
+                    diagnostics[role] = {'code': 'template_id' if isinstance(candidate.record, dict)
+                                         and candidate.record.get('template_id') != template['id'] else 'provenance'}
                 continue
             stack = pending.setdefault(role, [])
             if not stack or candidate != stack[-1]:
@@ -1796,6 +1802,10 @@ def _admit_controls(gold, template, layers, validate_trial, issues, baseline, pr
             if str(error) not in issues:
                 issues.append(str(error))
             if isinstance(error, QualityWorkRequired):
+                # A fallback trial can lack a rejected proposal entirely. Preserve
+                # the submitted cause, even if an older peer then verifies.
+                for role, cause in error.role_diagnostics.items():
+                    diagnostics.setdefault(role, cause)
                 if error.pair_conflict:
                     # Both individual interventions passed. The joint obligation
                     # remains open until a replacement restores independence.
@@ -1877,7 +1887,7 @@ def control_inputs(root, questions, answers, templates, submitted, submitted_bas
                    projections=None, review_variants=None, candidate_questions=(), replay_trial=None, receipt_for=None,
                    control_issues=None, validate_trial=None, verified_roles=None, policy=None, role_proofs=None,
                    saved_controls=None, accepted_controls=None, pair_conflicts=None, control_cache=None,
-                   verified_preflight=False, inherited=None):
+                   verified_preflight=False, inherited=None, role_diagnostics=None):
     automatic = root / 'question_controls.json'
     stored = read(automatic) if automatic.is_file() else {}
     if control_cache is not None and verified_preflight and trusted_output_path(automatic):
@@ -1922,8 +1932,12 @@ def control_inputs(root, questions, answers, templates, submitted, submitted_bas
             review_variants[item] = {role: candidate.record for role, candidate in prepared.items()}
         issues = []
         proofs = {} if role_proofs is not None else None
+        diagnostics = {}
         accepted, conflict = _admit_controls(
-            gold, template, (derived, prepared, prior, updates), validate_trial, issues, baseline, proofs)
+            gold, template, (derived, prepared, prior, updates), validate_trial, issues, baseline, proofs, diagnostics)
+        if role_diagnostics is not None and diagnostics:
+            for role, cause in diagnostics.items():
+                role_diagnostics.setdefault(item, {}).setdefault(role, cause)
         if control_issues is not None and issues:
             control_issues.setdefault(item, []).extend(issues)
         if proofs:
@@ -1955,7 +1969,8 @@ def control_inputs(root, questions, answers, templates, submitted, submitted_bas
     return variants, bases
 
 
-def load_submitted_controls(value, root, issues=None, *, answers=None, target_ids=None, local_ids=None, cache=None):
+def load_submitted_controls(value, root, issues=None, *, answers=None, target_ids=None, local_ids=None, cache=None,
+                            role_diagnostics=None):
     """Accept inline controls or workspace files and retain each record's origin."""
     access = current_access()
     workspace = Path(access.root_path if access else root).resolve()
@@ -1980,6 +1995,8 @@ def load_submitted_controls(value, root, issues=None, *, answers=None, target_id
     def report(item, role, error):
         if issues is not None:
             issues.setdefault(item, []).append(f'{role}: {error}')
+        if role_diagnostics is not None and role in CONTROL_ROLES:
+            role_diagnostics.setdefault(item, {})[role] = control_cause(str(error))
 
     controls, bases = {}, {}
     if target_ids is not None:
@@ -2075,7 +2092,7 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
     access = current_access()
     control_root = args.get('_unchanged_item_audit_root', root)
     value = args.get('_quality_controls')
-    control_issues, verified_roles = {}, {}
+    control_issues, verified_roles, role_diagnostics = {}, {}, {}
     batch_pool = args.get('_batch_control_pool') or {}
     local = set(answers)
     pool_answers = {**batch_pool.get('answers', {}), **answers}
@@ -2086,6 +2103,7 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
         try:
             submitted, submitted_bases = load_submitted_controls(
                 value, args.get('_workspace') or control_root, control_issues, answers=pool_answers,
+                role_diagnostics=role_diagnostics,
                 target_ids=args.get('_control_target_ids'), local_ids=local, cache=args.get('_control_cache'))
             batch_errors = [f'{item}: {error}' for item, errors in control_issues.items() if item not in local
                             for error in errors]
@@ -2127,7 +2145,8 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                                              verified_preflight=args.get('_verified_control_preflight', False),
                                              candidate_questions=candidates, replay_trial=replay_trial,
                                              receipt_for=control_receipt, control_issues=control_issues,
-                                             validate_trial=validate_trial, verified_roles=verified_roles)
+                                             validate_trial=validate_trial, verified_roles=verified_roles,
+                                             role_diagnostics=role_diagnostics)
     work = delivery_sample(questions, answers, templates, args.get('_batch_work'),
                            args.get('_review_fraction', 0), args.get('_repaired_items') or (), scope=scope)
     variants = {key: pair for key, pair in variants.items() if key in work and work[key]['control']
@@ -2288,6 +2307,10 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                 detail = str(error)
                 role_facts = {}
                 if error.check == 'template_controls':
+                    if error.role_diagnostics:
+                        role_diagnostics[key] = error.role_diagnostics
+                    if error.pair_conflict:
+                        pair_conflicts.add(key)
                     verified = verified_roles.get(key, error.verified_roles)
                     if verified:
                         role_facts = {'verified_roles': verified,
@@ -2343,8 +2366,12 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
         for evidence, _, collection in collection_ledgers.values():
             validated_collection({'_validated_collection': collection}, evidence)
     for issue in issues:
-        if issue['check'] == 'template_controls' and issue['item_id'] in pair_conflicts:
+        if issue['check'] != 'template_controls':
+            continue
+        if issue['item_id'] in pair_conflicts:
             issue['pair_conflict'] = True
+        elif diagnostics := role_diagnostics.get(issue['item_id']):
+            issue['role_diagnostics'] = {role: diagnostics[role] for role in issue['required'] if role in diagnostics}
     report = {'schema': QUALITY_POLICY, 'state': 'needs_input' if issues else 'passed',
               'control_policy': COUNTERFACTUAL_PREFLIGHT, 'source_policy_revision': _control_revision(policy or {}),
               'sample': work, 'control_proofs': role_proofs,

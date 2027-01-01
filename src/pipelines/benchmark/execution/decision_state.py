@@ -2,15 +2,13 @@
 from collections import Counter
 from datetime import datetime, timezone
 
-from capabilities.dataset_authoring.item_bindings import verify_binding
 from capabilities.dataset_authoring.quantity import evaluate_allocation
 from capabilities.task_catalog.allocation import counts_for
 from pipelines.benchmark.design.measurement_slots import covered_counts, scope_measurements
 from pipelines.benchmark.execution.delivery_contract import streaming_template_ids
 from pipelines.benchmark.execution.measurement_feasibility import requires_source_change
-from pipelines.benchmark.execution.recovery_reference import route_reference, work_reference
+from pipelines.benchmark.execution.recovery_reference import bound_slots, route_reference, work_reference
 from pipelines.benchmark.execution.recovery_tasks import awaits_external_input, readiness_tasks
-from storage.operation_outputs import logical_path
 
 
 def recovery_work(tasks, previous, *, certified, validated, packaged):
@@ -34,27 +32,12 @@ def recovery_work(tasks, previous, *, certified, validated, packaged):
     # Diagnostic wording can vary even when the same repair remains outstanding.
     def scope(tasks):
         return [{key: value for key, value in task.items()
-                 if key not in ('corrections', 'task_id', 'valid_from', 'route_id')} for task in tasks]
+                 if key not in ('corrections', 'task_id', 'valid_from', 'route_id', 'repair_stalled')} for task in tasks]
 
     unchanged = (work['progress'] == previous.get('progress')
                  and scope(work['tasks']) == scope(previous.get('tasks') or []))
     work['revision'] = previous.get('revision', 0) + int(not unchanged)
     return work
-
-
-def _bound_slots(state, step):
-    receipt = state.get('steps', {}).get(step, {})
-    result = receipt.get('result') or {}
-    if receipt.get('state') != 'completed' or not result.get('production_binding') or not state.get('run_path'):
-        return {}
-    try:
-        # Bindings record the published identity, even while files are staged privately.
-        run = 'pipeline:' + logical_path(state['run_path']).as_posix()
-        binding = verify_binding(result['dataset'], result['production_binding'], run=run, step=step)
-    except (KeyError, OSError, ValueError):
-        # Keep the finding's explicit item IDs when the previous binding has expired.
-        return {}
-    return binding['scope'].get('slots', {})
 
 
 def transition(plan, state, *, documents=None):
@@ -144,7 +127,7 @@ def transition(plan, state, *, documents=None):
     ready = [name for name, entry in queue.items() if entry['state'] == 'ready']
     recovery_tasks = readiness_tasks(plan, state, documents=documents)
     if recovery_tasks and plan.get('measurement_slots') is not None:
-        scope_measurements(plan, state, recovery_tasks, _bound_slots)
+        scope_measurements(plan, state, recovery_tasks, bound_slots)
     for task in recovery_tasks:
         if task['operation'] == 'replace_collection_evidence':
             # Older ledgers counted rows which a later replay proved unusable.
@@ -215,6 +198,13 @@ def transition(plan, state, *, documents=None):
         if plan.get('assessment'):
             earlier = {t['task_id']: t for t in previous.get('tasks', ()) if t.get('task_id')}
             for task in work['tasks']:
+                # Steps can disappear from a shortened tool result. Keep the
+                # matching diagnostic with the work, outside its write scope.
+                result = state['steps'].get(task['step'], {}).get('result') or {}
+                stalled = result.get('repair_stalled')
+                if isinstance(stalled, dict):
+                    task['repair_stalled'] = {key: stalled[key] for key in
+                                              ('without_gain', 'repeated', 'reroute_available') if key in stalled}
                 task['route_id'] = route_reference(task)
                 if reference := work_reference(state, task):
                     task['task_id'] = reference

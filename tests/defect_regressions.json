@@ -1,4 +1,37 @@
 {
+  "PRODUCTION-SLOT-REPAIR": [
+    "tests/test_dynamic_paths.py::test_failed_route_leaves_other_frozen_slot_available",
+    "tests/test_dynamic_paths.py::test_disjoint_items_do_not_exhaust_each_other"
+  ],
+  "PRODUCTION-CONTROL-FEEDBACK": [
+    "tests/test_dynamic_paths.py::test_composite_feedback_retains_correct_cause",
+    "tests/test_dynamic_paths.py::test_adding_unrelated_role_keeps_diagnosis"
+  ],
+  "PRODUCTION-LOOP": [
+    "tests/test_dynamic_paths.py::test_live_turn_detects_unproductive_cycle",
+    "tests/test_dynamic_paths.py::test_normal_planning_can_advance"
+  ],
+  "PRODUCTION-HANDOFF": [
+    "src/dsh/production/route_feedback.test.mjs::large reordered repairs show the same item, slot and roles in both handoffs",
+    "tests/test_dynamic_paths.py::test_handoff_uses_verified_pairs_after_reordering",
+    "tests/test_dynamic_paths.py::test_handoff_retains_action_and_slot",
+    "tests/test_dynamic_paths.py::test_handoff_preserves_remaining_role",
+    "tests/test_dynamic_paths.py::test_route_warning_reaches_model_after_stall",
+    "tests/test_dynamic_paths.py::test_dsh_correction_keeps_equivalent_authorized_routes"
+  ],
+  "PRODUCTION-STATIC-INVENTORY": [
+    "tests/test_dynamic_sequences.py::test_static_view_inventory_round_trip",
+    "tests/test_dynamic_handoffs.py::test_camera_pairs_from_inventory_to_controls"
+  ],
+  "PRODUCTION-RECOVERY-SEQUENCES": [
+    "tests/test_dynamic_paths.py::test_all_templates_pending_bind_revise_and_close",
+    "tests/test_dynamic_handoffs.py::test_catalog_replacement_preserves_each_sampled_duty",
+    "tests/test_dynamic_handoffs.py::test_recorded_capture_reject_correct_and_replay",
+    "tests/test_dynamic_handoffs.py::test_camera_discovery_survives_cache_warming_and_incremental_frame_claims",
+    "tests/test_dynamic_handoffs.py::test_rejected_backtracks_leave_sibling_work_and_duties_intact",
+    "tests/test_dynamic_sequences.py::test_single_repair_after_large_batch_freeze",
+    "tests/test_dynamic_handoffs.py::test_s5_release_closure_rechecks_after_restart"
+  ],
   "ADV-SC-PERF01": [
     "tests/test_incremental_capture.py::IncrementalCaptureTests::test_deep_support_chain_has_linear_dependency_reads",
     "tests/test_incremental_capture.py::IncrementalCaptureTests::test_support_removal_mount_retarget_and_cycles_invalidate_dependents"

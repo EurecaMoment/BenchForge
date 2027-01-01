@@ -1,4 +1,4 @@
-import {recoveryInput, recoveryUsage, sourceReplayGuidance} from '../production/recovery_input.mjs';
+import {recoveryInput, recoveryUsage, repairSample, sourceReplayGuidance} from '../production/recovery_input.mjs';
 import {receiptVersion} from './production_notices.mjs';
 import {repeatedResult, resultReference} from './history_results.mjs';
 import path from 'node:path';
@@ -6,10 +6,22 @@ import {readFileSync, realpathSync, statSync} from 'node:fs';
 import {freezeMessage} from '@deepseek-ai/dsh-llm';
 import {historicalReplacement, sameWorkspacePath} from '../production/receipts.mjs';
 
-function taskFocus(task) {
+function taskFocus(task, brief = false) {
   const {id, task_id, step, target_step, operation, scope = {}, completion = {}, checks} = task;
-  const focus = {id, task_id, step, target_step, operation, binding: completion.binding,
-    tool: completion.tool, checks: checks?.slice(0, 6), ...recoveryInput(task)};
+  const limit = brief ? 1 : 8;
+  const focus = {task_id, step, target_step, operation, binding:completion.binding,
+    repair_stalled:task.repair_stalled, ...recoveryInput(task), ...repairSample(scope, limit)};
+  const correction = task.corrections?.[0];
+  if (correction?.reason) {
+    focus.finding = {item_id:correction.item_id, reason:correction.reason.slice(0, brief ? 120 : 320)};
+  }
+  if (brief) {
+    const items = scope.items?.slice(0, limit);
+    focus.scope_partial = true;
+    if (items?.length && !focus.required_controls && items[0].length <= 160) focus.items = items;
+    return focus;
+  }
+  Object.assign(focus, {id, tool:completion.tool, checks:checks?.slice(0, 6)});
   if (completion.dispatch_batch) focus.batch = 'completion.dispatch_batch';
   for (const key of ['items', 'rows', 'groups', 'evidence_rows']) {
     const values = scope[key];
@@ -50,14 +62,11 @@ export function receiptMessage(view, createMessage, summarySeq) {
   for (const task of work?.tasks.slice(0, 8) ?? []) {
     const entry = taskFocus(task);
     if (JSON.stringify(entry).length > 1300) {
-      focus.outstanding.push({task_id:task.task_id, step:task.step, operation:task.operation,
-        binding:task.completion?.binding, ...recoveryInput(task)});
+      focus.outstanding.push(taskFocus(task, true));
     } else focus.outstanding.push(entry);
     if (JSON.stringify(focus).length > 3500) {
       // Keep every displayed handle even if the first task has many item IDs.
-      focus.outstanding = work.tasks.slice(0, 8).map(task => ({
-        task_id:task.task_id, step:task.step, operation:task.operation,
-        binding:task.completion?.binding, ...recoveryInput(task)}));
+      focus.outstanding = work.tasks.slice(0, 8).map(task => taskFocus(task, true));
       break;
     }
   }
@@ -88,6 +97,10 @@ export function receiptMessage(view, createMessage, summarySeq) {
   const prefix = summarySeq == null ? 'Current production receipt: ' : 'Production receipt at checkpoint: ';
   const text = prefix + JSON.stringify(focus) +
     '. Use the latest decision.recovery_work for full scope and evidence. Keep accepted rows and in-flight jobs.' +
+    (focus.outstanding.some(task => task.scope_partial) ?
+      ' Partial scopes show samples. Check the full write_set before editing. Additional recheck slots are for validation only.' : '') +
+    (focus.outstanding.some(task => task.repair_stalled?.reroute_available) ?
+      ' For stalled steps choose a different supported repair or a listed alternative within the user contract.' : '') +
     (focus.outstanding.some(task => task.alternatives) ? ' ' + sourceReplayGuidance : '') +
     (focus.reports_relative_to_run ?
       ' Read current report issues by item_id for the exact rejection before retrying. A successful tool call does not mean a control passed.' : '') +

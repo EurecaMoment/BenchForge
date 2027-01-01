@@ -222,6 +222,9 @@ def scope_measurements(plan, state, tasks, bound_slots):
             selected = {name for name in allowed if links.get(name, {}).get('item_id') in items}
             if len(selected) != len(items) or {links[name]['item_id'] for name in selected} != items:
                 continue
+            # Display order and allocation order can diverge after a local repair.
+            # Carry the checked join so consumers never have to zip two lists.
+            scope['item_slots'] = {links[name]['item_id']: name for name in sorted(selected)}
         else:
             selected = {name for name in allowed if name in links and links[name].get('record') in rows}
             if not selected:

@@ -4,6 +4,7 @@ import re
 
 from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS
 from capabilities.dataset_authoring.control_files import CONTROL_ROLES, read_control_file
+from capabilities.evaluation.benchmark.control_diagnostics import control_cause, prior_role_causes
 from pipelines.benchmark.execution.bindings import binding_roots
 from pipelines.benchmark.execution.measurement_feasibility import requires_source_change
 from pipelines.benchmark.execution.targeted_replay import (
@@ -160,53 +161,74 @@ def control_roles(row):
     return missing or [role for role in CONTROL_ROLES if role not in passed], passed
 
 
+_CONTROL_REMEDIES = {
+    'repeated_binding': 'The counterfactual repeats the base or the other control.',
+    'pair_format': 'Use one JSON object keyed by changed and invariant. Check duplicate keys and the target item ID.',
+    'wrong_effect': 'The replay did not produce the required effect.',
+    'measurement_format': 'Preserve the original unit scale, coordinate frame and axis order in both controls.',
+    'oracle_mismatch': ('The submitted answer disagrees with the registered solver. Use an existing S4 item_id '
+                        'or recompute the answer from the revised parameters and certified evidence.'),
+    'scene_lineage': 'Select controls in the same approved scene lineage.',
+    'evidence_format': 'Bind provenance.path to the native JSON evidence document. Put image files in media.',
+    'observation_inputs': 'Index media and assets separately from zero. Keep every referenced public attachment.',
+    'provenance': 'Verify provenance.task_id, provenance.revision (integer) and provenance.path against the accepted source.',
+    'question_spec': 'A replay needs both parameters and question_spec objects from the bound observation.',
+    'template_id': 'Use the same template_id as the frozen S4 item.',
+    'source_item': 'Use a frozen S4 item_id with replay input or a path to its native record.',
+    'role_mismatch': 'Match the intervention kind to the submitted role.',
+    'intervention': 'Declare the changed inputs in intervention.parameters and explain intervention.reason.',
+    'missing_record': 'Supply a source-bound replay record.',
+    'source_validation': 'The submitted replay did not pass source validation. Check the item quality report.',
+}
+
+
+def _control_remedy(cause):
+    code = cause.get('code')
+    field = cause.get('field')
+    if code == 'public_parameter' and isinstance(field, str) and re.fullmatch(r'parameters\.[A-Za-z_]\w{0,63}', field):
+        name = field.partition('.')[2]
+        reason = f'Bind {field} and question_spec.parameter_bindings.{name} to the same public value.'
+        return reason, {'code': code, 'field': field}
+    if not isinstance(code, str) or code not in _CONTROL_REMEDIES:
+        code = 'source_validation'
+    field = {'evidence_format': 'provenance.path', 'observation_inputs': 'question_spec.observation_inputs'}.get(code)
+    return _CONTROL_REMEDIES[code], {'code': code, **({'field': field} if field else {})}
+
+
 def control_feedback(row):
-    """Expose the failed control and remedy, without relaying sealed review or answer text."""
+    """Expose only current role failures. A rejected replacement may have a valid fallback."""
     if row.get('check') not in _CONTROL_CHECKS:
         return {}
     required, verified = control_roles(row)
     facts = {'required': required, **({'verified_roles': verified} if verified else {})}
     detail = row.get('issue')
-    if not isinstance(detail, str):
-        return facts
-    roles = [role for role in required if role + ': ' in detail
-             or role + ' control does not have the expected effect' in detail]
-    parameter = re.search(r'has unresolved public parameters: ([A-Za-z_]\w{0,63})(?=[,. ]|$)', detail)
-    if parameter:
-        field = 'parameters.' + parameter[1]
-        facts['field'] = field
-        reason = f'Bind {field} and question_spec.parameter_bindings.{parameter[1]} to the same public value.'
-    elif 'distinct evidence or parameter bindings' in detail:
-        reason = 'The counterfactual repeats the base or the other control.'
-    elif 'Duplicate control field' in detail or 'Unexpected field(s)' in detail or 'nonempty pair' in detail:
-        reason = 'Use a single JSON object keyed by changed and invariant. Check duplicate keys and the target item ID.'
-    elif 'expected effect' in detail:
-        reason = 'The replay did not produce the required effect.'
-    elif 'measurement format' in detail:
-        reason = 'Preserve the original unit scale, coordinate frame and axis order in both controls.'
-    elif 'fixed replay' in detail:
-        reason = ('The submitted answer disagrees with the registered solver. Use an existing S4 item_id '
-                  'or recompute the answer from the revised parameters and certified evidence.')
-    elif 'lineage' in detail:
-        reason = 'Select controls in the same approved scene lineage.'
-    elif 'UTF-8 JSON' in detail:
-        facts['field'] = 'provenance.path'
-        reason = 'Bind provenance.path to the native JSON evidence document. Put image files in media.'
-    elif 'observation_inputs' in detail:
-        facts['field'] = 'question_spec.observation_inputs'
-        reason = 'Index media and assets separately from zero. Keep every referenced public attachment.'
-    elif 'provenance' in detail:
-        reason = 'Verify provenance.task_id, provenance.revision (integer) and provenance.path against the accepted source.'
-    elif 'question_spec' in detail or 'parameters object' in detail:
-        reason = 'A replay needs both parameters and question_spec objects from the bound observation.'
-    elif 'template_id' in detail:
-        reason = 'Use the same template_id as the frozen S4 item.'
-    elif roles:
-        reason = 'The submitted replay did not pass source validation. Check the item quality report.'
+    causes = row.get('role_diagnostics')
+    if row.get('pair_conflict'):
+        facts['pair_conflict'] = True
+        reason = 'The controls repeat one another. Choose independent evidence or parameter bindings.'
     else:
-        reason = 'A verified pair of distinct controls is required.'
-    if roles:
-        reason = 'Recheck ' + ' and '.join(roles) + '. ' + reason
+        if not isinstance(causes, dict):
+            if not isinstance(detail, str):
+                return facts
+            causes = prior_role_causes(detail)
+        reasons, diagnostics = [], {}
+        for role in required:
+            cause = causes.get(role)
+            if not isinstance(cause, dict):
+                continue
+            message, diagnostics[role] = _control_remedy(cause)
+            reasons.append(f'Recheck {role}. {message}')
+            if field := diagnostics[role].get('field'):
+                facts.setdefault('field', field)
+        if diagnostics:
+            facts['role_diagnostics'] = diagnostics
+            reason = ' '.join(reasons)
+        elif causes or not isinstance(detail, str):
+            reason = 'Supply source-bound records for ' + ' and '.join(required) + '.'
+        else:
+            reason, diagnostic = _control_remedy(control_cause(detail))
+            if field := diagnostic.get('field'):
+                facts['field'] = field
     return {**facts, 'issue': reason,
             'next': 'Keep three distinct bindings. With the original answer or actions, changed must fail '
                     'and invariant must succeed. Each role can use {"item_id":"<other frozen S4 item>"} or '
@@ -660,7 +682,10 @@ def _package_tasks(step, result, findings, plan):
         return []
     source_step = next(iter(roots))
     classified = defaultdict(list)
+    exhausted = {tuple(pair) for pair in result.get('exhausted_repairs', ())}
     for row in _restore_quality_actions(result, findings):
+        if (row.get('item_id'), row.get('check')) in exhausted:
+            continue
         if action := package_action(result, row):
             classified[action].append(row)
     # Source revalidation supersedes presentation-only edits for the same item.
@@ -1135,7 +1160,7 @@ def _control_preflight(step, result, state, supplied, cache):
         if isinstance(proposal, dict):
             missing = [role for role in missing if role not in proposal]
         if missing:
-            issues.append({**row, **control_feedback(row), 'required': missing})
+            issues.append({**row, **control_feedback({**row, 'required': missing})})
     if not issues:
         return []
     task = _task(step, 'supply_counterfactuals', product, issues, source_step=source,

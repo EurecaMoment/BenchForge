@@ -39,6 +39,8 @@ export const ProductionView = z.object({
     recovery_work:z.object({revision:z.number().int().positive(),progress:z.array(z.number()),
       tasks:z.array(z.object({id:z.string(),task_id:z.string().optional(),operation:z.string(),step:z.string(),target_step:z.string(),
         route_id:z.string().optional(),valid_from:z.number().int().optional(),
+        repair_stalled:z.object({without_gain:z.number().int().nonnegative().optional(),
+          repeated:z.number().int().nonnegative().optional(),reroute_available:z.boolean().optional()}).optional(),
         scope:z.record(z.string(),z.unknown()),checks:z.array(z.string()),
         corrections:z.array(z.object({check:z.string(),reason:z.string(),fix:z.string().optional()}).passthrough()).optional(),
         completion:z.object({tool:z.string(),binding:z.string(),step:z.string()}).passthrough()}))
@@ -49,6 +51,7 @@ export const ProductionView = z.object({
   capture_budget:z.record(z.string(),z.unknown()).nullable().optional(),
 });
 const State = z.object({...ProgressState.shape,subagent:z.boolean().optional(),view:ProductionView, planReview:ReviewSnapshot.nullable(), errorTool:z.string(), errorCallSeq:z.number(), notices:z.array(z.string()), interruption:z.string(), interruptionSeq:z.number(),
+  management:z.object({start:z.number(), edits:z.number()}).optional(),
   progressNotice:z.object({fingerprint:z.string(),textSeq:z.number(),at:z.number()}).nullable(),
   retainedProgress:z.record(z.string(),z.string()),
   trajectoryCheckpoints:z.record(z.string(), z.object({samples:z.number(),episodes:z.number()})),
@@ -63,6 +66,19 @@ const State = z.object({...ProgressState.shape,subagent:z.boolean().optional(),v
   lastResponse:z.object({seq:z.number(),visible:z.boolean()}),
   calls:z.record(z.string(), z.object({name:z.string(), workspace:z.string(), plan:z.string(), scene:z.string(), seq:z.number(), recovery:z.object({key:z.string(),ids:z.array(z.string())}).optional()}))});
 const modelTools = new Set(['benchforge_diffusion','benchforge_scene_sam3','benchforge_depth','benchforge_trellis','benchforge_isaac_sim']);
+const managementEdits = new Set(['timeline_tasks', 'timeline_tree', 'todo_write', 'update_goal']);
+const managementReads = new Set(['timeline_read', 'timeline_pull', 'get_goal']);
+
+// Count paired administrative edits by effect. Rotating titles, notes and task
+// IDs still produces the same effect. A real tool attempt ends the streak.
+function managementStreak(state, call, event) {
+  if (!call || !state.view.active || state.subagent) return state;
+  const name = event.data.meta?.benchforgeInvocation?.resolved?.name || call.name;
+  if (managementReads.has(name)) return state;
+  const previous = state.management;
+  if (!managementEdits.has(name)) return previous ? {...state, management:undefined} : state;
+  return {...state, management:{start:previous?.start ?? event.seq, edits:(previous?.edits ?? 0) + 1}};
+}
 // Backend revisions track freshness. The retry window advances on verified
 // coverage or a new trajectory checkpoint, even when the task list is stable.
 export function recoveryKey(agentId, view, work) {
@@ -149,7 +165,7 @@ function settleSubmission(state, match, message) {
 }
 
 export const productionProjection = {
-  key:PRODUCTION_PROJECTION, stateVersion:39, stateSchema:State,
+  key:PRODUCTION_PROJECTION, stateVersion:40, stateSchema:State,
   /** Initialize an empty production state from the session header, setting up tool tracking, notification, and stage progress fields. */
   init:header => ({subagent:header.origin==='subagent',calls:{},planReview:null,progressNotice:null,errorTool:'',errorCallSeq:0,retainedProgress:{},trajectoryCheckpoints:{},notices:[],interruption:'',interruptionSeq:0,lastResponse:{seq:-1,visible:false},view:{revision:0,active:false,running:false,turn:0,workflowTurn:0,startedAt:0,lastTextAt:0,lastTextSeq:-1,
     lastEventAt:0,lastTool:'',tools:0,shells:0,models:[],workspace:header.cwd || '',plan:'',run:'',state:'idle',stage:'',
@@ -157,6 +173,9 @@ export const productionProjection = {
   /** Reduce native turns, tool, and notification events to production state; batch tool dispatch follows standard call and result handling. */
   apply(state,event) {
     if (historicalReplacement(event)) return state;
+    if (state.management && (event.type === 'turn/start' ||
+        event.type === 'user/message' && (event.data.source?.kind === 'user' || event.data.source?.preparationReady)))
+      state = {...state, management:undefined};
     state = workProgress(state,event);
     if (event.type === 'tool/ptc-dispatch') {
       const data=event.data;
@@ -295,7 +314,7 @@ export const productionProjection = {
     const message = event.data.message;
     const call = state.calls[message?.source?.callId || message?.toolCallId];
     const match = resolved ? submission(state, resolved.name, resolved.arguments) : call?.recovery;
-    const projected = projectToolResult(state, event);
+    const projected = projectToolResult(managementStreak(state, call, event), event);
     if (!call || !match || projected.view.run !== state.view.run ||
         !(projected.view.decision?.state_rev > state.view.decision?.state_rev))
       return projected;

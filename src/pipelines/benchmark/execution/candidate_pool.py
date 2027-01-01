@@ -84,6 +84,7 @@ def static_candidate(step, ref):
 def accepted_view_batch(step, arguments, supply, environment, receipts, *, reserved=(), proposed=None):
     """Propose one initial batch from authorized static captures. S3 still admits each row."""
     from itertools import zip_longest
+    from capabilities.dataset_authoring.evidence_contract import calibrated_static_images
     from pipelines.benchmark.execution.source_collection import observation_identity
     from capabilities.task_catalog.execution_support import (
         episode_requirements, STATIC_RGB_SOURCES, STATIC_INSTANCE_FAMILIES, NATIVE_QUESTION_TEMPLATES,
@@ -133,10 +134,8 @@ def accepted_view_batch(step, arguments, supply, environment, receipts, *, reser
         if not scene.get('source_directory'):
             continue
         folder = Path(scene['source_directory']) / 'capture'
-        artifacts = set(scene.get('artifacts', ()))
-        views = sorted(int(match[1]) for name in artifacts
-                       if (match := re.fullmatch(r'view_(0|[1-9][0-9]*)[.]png', Path(name).name))
-                       and Path(name).parent == folder and str(Path(name).with_suffix('.json')) in artifacts)
+        views = sorted(int(match[1]) for image in calibrated_static_images(scene)
+                       if (match := re.fullmatch(r'view_(0|[1-9][0-9]*)', image.stem)))
         groups.append((scene, folder, views))
     batch = []
     claimed = []

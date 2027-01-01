@@ -20,6 +20,40 @@ export function sourceReplays(completion) {
       route.operation === 'replace_collection_evidence' && route.requires.includes('evidence')));
 }
 
+// A repair can arrive in item, allocation or validator order. Select once by
+// item identity so short prompts describe the same work as the full receipt.
+export function repairSample(scope, limit) {
+  const sample = {};
+  const items = scope.items?.slice(0, limit);
+  for (const field of ['item_slots', 'required_controls', 'verified_controls']) {
+    const values = scope[field];
+    if (!values) continue;
+    const keys = items?.length ? items : Object.keys(values).slice(0, limit);
+    const selected = keys.filter(item => Object.hasOwn(values, item));
+    if (selected.length) sample[field] = Object.fromEntries(selected.map(item => [item, values[item]]));
+    if (selected.length < Object.keys(values).length) sample.scope_partial = true;
+  }
+  for (const field of ['write_set', 'recheck_set']) {
+    const slots = scope[field];
+    if (!slots || field === 'recheck_set' && JSON.stringify(slots) === JSON.stringify(scope.write_set)) continue;
+    const selectedSlots = field === 'write_set' && sample.item_slots ?
+      Object.values(sample.item_slots) : null;
+    const visible = [];
+    let available = limit;
+    for (const [template, names] of Object.entries(slots)) {
+      const candidates = selectedSlots ? selectedSlots.filter(slot => names.includes(slot)) : names;
+      if (names.length > available || candidates.length !== names.length) sample.scope_partial = true;
+      if (!available) break;
+      const subset = candidates.slice(0, available);
+      if (!subset.length) continue;
+      visible.push([template, subset]);
+      available -= subset.length;
+    }
+    sample[field] = Object.fromEntries(visible);
+  }
+  return sample;
+}
+
 function automaticReplay({operation, completion, target_step}) {
   if (operation === 'replay_questions') return true;
   const replay = completion?.automatic_bindings?.replay_deficient_step;

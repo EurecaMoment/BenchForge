@@ -655,6 +655,10 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                 or logical_value(state.get('source_plan')) != str(logical_path(plan_path))):
             raise ValueError('Use recovery alone with the original plan and run from pipeline_status')
         raw_bindings = resolve_recovery(plan, state, raw_bindings['recovery'], documents=documents)
+    # Keep submitted deltas separate from the complete controls and edits
+    # assembled for validation. Untouched package findings are pending work.
+    repair_submission = {key: raw_bindings[key] for key in ('question_quality_controls', 'item_repairs')
+                         if key in raw_bindings}
     graph = ArtifactGraph(run_root, committed=state)
     state['run_path'] = str(logical_path(run_root))
     rebind = validate_rebinding(previous_plan, plan, state)
@@ -1720,7 +1724,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             if requirement and not (reused_candidate or empty_collection or controls_changed):
                 from pipelines.benchmark.execution.decision_policy import track_repair_progress
 
-                track_repair_progress(state, step, result)
+                track_repair_progress(state, step, result, submission=repair_submission, workspace=args['_workspace'])
             if environment.get('_bind_production_items') and (recovery := scoped_step_tasks(
                     step, result, plan, state, documents)):
                 result = {**result, 'recovery_tasks': recovery,

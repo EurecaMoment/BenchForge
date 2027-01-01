@@ -62,9 +62,20 @@ def _resolve_artifact_paths(receipt):
 
 class _VerifiedSceneReceipt(dict):
     @cached_property
+    def inventory(self):
+        return frozenset(map(Path, self.get('artifacts', ())))
+
+    @cached_property
     def artifact_paths(self):
         # Each fresh service response gets its own immutable authorization index.
         return _resolve_artifact_paths(self)
+
+
+def inventory_paths(receipt):
+    """Match listed names using local path syntax, without following links or consulting disk."""
+    if isinstance(receipt, _VerifiedSceneReceipt):
+        return receipt.inventory
+    return frozenset(map(Path, receipt.get('artifacts', ())))
 
 
 def approved_artifact_paths(receipt):
@@ -107,14 +118,18 @@ class SceneReceipts:
                     frames[(ref['batch_id'], ref['job_id'], ref['view_id'])] = ref
         pending, updated_claims = {}, {}
         for key, (frames, episodes) in requested.items():
-            known_frames, known_episodes = self._claims.get(key, ({}, {}))
-            if key in self.receipts and frames.keys() <= known_frames.keys() and episodes.keys() <= known_episodes.keys():
+            known_frames, known_episodes, discovered = self._claims.get(key, ({}, {}, False))
+            discover = discovered or key in inventory
+            if (key in self.receipts and discover == discovered
+                    and frames.keys() <= known_frames.keys() and episodes.keys() <= known_episodes.keys()):
                 continue
             combined_frames = {**known_frames, **frames}
             combined_episodes = {**known_episodes, **episodes}
-            updated_claims[key] = (combined_frames, combined_episodes)
+            # An expanded claim replaces the cached receipt. Preserve discovery
+            # when adding frames so the service returns all requested evidence.
+            updated_claims[key] = (combined_frames, combined_episodes, discover)
             pending[key] = {'task_id': key[0], 'revision': key[1]}
-            if key in inventory:
+            if discover:
                 pending[key]['discover_camera_recordings'] = True
             if combined_frames:
                 pending[key]['retained_frames'] = list(combined_frames.values())

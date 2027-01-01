@@ -276,8 +276,12 @@ export function projectToolResult(state, event) {
     // from the latest formal receipt, even when the same shard is still deficient.
     if (work?.tasks?.length && Array.isArray(receipt.repair_actions)) {
       const tasks=work.tasks.map(task=>{
+        // A package can contain multiple repairs with the same operation.
+        // Never overwrite a task's own finding with a sibling's example.
+        if (task.corrections?.length) return task;
         const action=receipt.repair_actions.find(row=>row.step===task.step && row.operation===task.operation);
-        const examples=action?.examples?.filter(row=>typeof row?.reason==='string' && typeof row.check==='string');
+        const examples=action?.examples?.filter(row=>typeof row?.reason==='string' && typeof row.check==='string' &&
+          (!row.item_id || !task.scope?.items?.length || task.scope.items.includes(row.item_id)));
         return examples?.length ? {...task,corrections:examples.slice(0,3)} : task;
       });
       changes.decision={...receipt.decision,recovery_work:{...work,tasks}};
