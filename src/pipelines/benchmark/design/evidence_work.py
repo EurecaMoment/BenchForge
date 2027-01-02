@@ -168,6 +168,26 @@ def _source_options(templates, scene_receipt, inventory):
     return eligible if templates else None
 
 
+def source_frontier(plan, state, templates, receipt):
+    """Return eligible accepted revisions without certified coverage first.
+
+    A recommendation or a rejected draft does not prove that a scene was
+    searched exhaustively. Only native acceptance can close a source domain.
+    """
+    scenes = next((state['steps'].get(step['id'], {}).get('result') or {}
+                   for step in plan['steps'] if step.get('uses') == 'scene.acceptance'), {})
+    inventory = (plan.get('item_supply') or {}).get('per_template', {})
+    domains = _source_options(templates, scenes, inventory)
+    used = {(row['task_id'], row['revision']) for row in receipt.get('used_scene_sources', ())}
+    available = {}
+    for row in scenes.get('scene_sources') or ():
+        key = row.get('task_id'), row.get('revision')
+        if key[0] and type(key[1]) is int and (domains is None or key in domains):
+            available[key] = row
+    order = sorted(available, key=lambda key: key in used)
+    return [available[key] for key in order], domains, len(available.keys() - used)
+
+
 def attach_source_actions(task, plan, state):
     """Use current S2 receipts, never historical S1 estimates, to propose source changes."""
     if not plan.get('evidence_supply'):
@@ -200,13 +220,18 @@ def attach_source_actions(task, plan, state):
     if completion.get('alternatives') or task['operation'] in ('collect_evidence', 'replace_collection_evidence', 'author_questions',
                              'repair_questions', 'resolve_question_evidence', 'revise_question_evidence',
                              'revise_execution_plan'):
-        scene_receipt = next((state['steps'].get(s['id'], {}).get('result') or {}
-                              for s in plan['steps'] if s.get('uses') == 'scene.acceptance'), {})
-        accepted = scene_receipt.get('scene_sources', [])
-        inventory = (plan.get('item_supply') or {}).get('per_template', {})
-        domains = _source_options(templates, scene_receipt, inventory)
-        if domains is None and (plan_revision or task['operation'] in ('author_questions', 'repair_questions')):
+        source = (task.get('source_replacement') or {}).get('step', task['target_step'])
+        receipt = state['steps'].get(source, {}).get('result') or {}
+        accepted, domains, unused = source_frontier(plan, state, templates, receipt)
+        if domains is None and (plan_revision or task['operation'] in ('author_questions', 'repair_questions')
+                                and not task.get('source_replacement')):
             accepted = []
+        if accepted and unused:
+            completion['source_coverage'] = {'eligible': len(accepted), 'without_certified_rows': unused}
+            completion['value'] = (
+                f'{unused} eligible scene revisions have no certified rows on this step. '
+                'Inspect unused sources first or choose another authorized route. '
+                'A failed selection only rules out that candidate set. ' + completion.get('value', ''))
         examples = []
         for ref in accepted:
             if not ref.get('task_id') or type(ref.get('revision')) is not int:

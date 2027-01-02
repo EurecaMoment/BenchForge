@@ -34,6 +34,22 @@ def gap(item, *roles):
     return {'item_id': item, 'check': 'template_controls', 'required': list(roles)}
 
 
+def test_exhausted_source_handoff_is_once_and_preserves_sibling(package, tmp_path):
+    _, state, reject = package
+    slots = bound_slots(state, 'draft')
+    slots['goal:1']['evidence_id'] = 'certified'
+    scope = {'run': 'pipeline:' + (tmp_path / 'run').as_posix(), 'step': 'draft', 'slots': slots}
+    state['steps']['draft']['result']['production_binding'] = record_binding(tmp_path, scope, {})
+    control = gap('A', 'changed')
+    for _ in range(4):
+        task, = reject(control, gap('B', 'changed'), question_quality_controls={'A': {'changed': {'item_id': 'B'}}})
+    assert task['scope']['items'] == ['B']
+    handoff, = reject(control)
+    assert handoff['operation'] == 'revise_question_evidence'
+    assert handoff['scope']['write_set'] == {'C15-T01': ['goal:1']}
+    assert not reject(control)
+
+
 @pytest.mark.parametrize('order', ['AB', 'BA'])
 @pytest.mark.parametrize('transport', ['inline', 'batch', 'pair', 'item_repairs'])
 def test_only_attempted_target_uses_retry_budget(package, tmp_path, order, transport):

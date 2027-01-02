@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 import re
 
-from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS
+from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS, awaits_job
 from capabilities.dataset_authoring.control_files import CONTROL_ROLES, read_control_file
 from capabilities.evaluation.benchmark.control_diagnostics import control_cause, prior_role_causes
 from pipelines.benchmark.execution.bindings import binding_roots
@@ -127,7 +127,8 @@ def correction_samples(issues):
             continue
         if len(samples) >= 3:
             continue
-        sample = {field: issue[field] for field in ('record', 'item_id', 'template_id', 'evidence_row_id', 'field')
+        sample = {field: issue[field] for field in ('record', 'item_id', 'template_id', 'evidence_row_id',
+                                                    'slot_id', 'owner_stage', 'field')
                   if isinstance(issue.get(field), (str, int))}
         sample.update(check=check, reason=message[:480], count=1)
         action = _native_geometry_fix(issue) or issue.get('next') or _PRESENTATION_DETAILS.get(message) or _CORRECTIONS.get(
@@ -169,6 +170,8 @@ _CONTROL_REMEDIES = {
     'oracle_mismatch': ('The submitted answer disagrees with the registered solver. Use an existing S4 item_id '
                         'or recompute the answer from the revised parameters and certified evidence.'),
     'scene_lineage': 'Select controls in the same approved scene lineage.',
+    'derivation': ('Supply provenance.derivation as a replay object with the registered inputs, '
+                   'or omit it when the accepted source supports automatic derivation.'),
     'evidence_format': 'Bind provenance.path to the native JSON evidence document. Put image files in media.',
     'observation_inputs': 'Index media and assets separately from zero. Keep every referenced public attachment.',
     'provenance': 'Verify provenance.task_id, provenance.revision (integer) and provenance.path against the accepted source.',
@@ -191,7 +194,8 @@ def _control_remedy(cause):
         return reason, {'code': code, 'field': field}
     if not isinstance(code, str) or code not in _CONTROL_REMEDIES:
         code = 'source_validation'
-    field = {'evidence_format': 'provenance.path', 'observation_inputs': 'question_spec.observation_inputs'}.get(code)
+    field = {'derivation': 'provenance.derivation', 'evidence_format': 'provenance.path',
+             'observation_inputs': 'question_spec.observation_inputs'}.get(code)
     return _CONTROL_REMEDIES[code], {'code': code, **({'field': field} if field else {})}
 
 
@@ -296,7 +300,7 @@ def _task(step, operation, result, issues=(), *, source_step=None, binding=None)
         },
         'checks': sorted({check for row in issues if isinstance(check := row.get('check') or row.get('reason'), str)}),
         'dependencies': [dict(row['dependency'], **{
-            key: row[key] for key in ('item_id', 'record', 'evidence_row_id', 'template_id')
+            key: row[key] for key in ('item_id', 'record', 'evidence_row_id', 'template_id', 'slot_id')
             if row.get(key) is not None
         }) for row in issues if isinstance(row.get('dependency'), dict)],
         'required': {row['item_id']: row['required'] for row in issues
@@ -522,7 +526,7 @@ def _candidate_findings(result):
 
 def awaits_external_input(step, result):
     """A capture or external service can change its receipt without a new submission."""
-    return bool((step.get('await_terminal') and not result.get('missing_binding')) or result.get('pending_runs')
+    return bool((awaits_job(step) and not result.get('missing_binding')) or result.get('pending_runs')
                 or result.get('wait_for') not in (None, 'input_revision'))
 
 
@@ -683,8 +687,14 @@ def _package_tasks(step, result, findings, plan):
     source_step = next(iter(roots))
     classified = defaultdict(list)
     exhausted = {tuple(pair) for pair in result.get('exhausted_repairs', ())}
+    upstream = {tuple(pair) for pair in result.get('upstream_repairs', ())}
     for row in _restore_quality_actions(result, findings):
-        if (row.get('item_id'), row.get('check')) in exhausted:
+        pair = row.get('item_id'), row.get('check')
+        if pair in exhausted:
+            if (pair in upstream and plan and plan.get('measurement_slots') and
+                    (row.get('check') in _CONTROL_CHECKS or review_requires_evidence_repair(row)
+                     or row.get('check') in ('blind_answer_disagreement', 'independent_review'))):
+                classified['revise_question_evidence', 'replay_deficient_step'].append(row)
             continue
         if action := package_action(result, row):
             classified[action].append(row)
@@ -855,18 +865,23 @@ def _collection_preview(task, plan, state):
 def scoped_step_tasks(step, result, plan, state, documents):
     """Use the same verified work scope on the step receipt and the decision."""
     from pipelines.benchmark.execution.delivery_contract import prior_allocation_conflicts
-    from pipelines.benchmark.execution.targeted_replay import frozen_track_deficits
+    from pipelines.benchmark.execution.targeted_replay import frozen_track_deficits, source_repair_scope
 
     stalled = result.get('repair_stalled')
-    if awaits_external_input(step, result) or (isinstance(stalled, dict) and stalled.get('reroute_available') is False):
+    pinned, replaceable = set(), []
+    if awaits_external_input(step, result):
+        return []
+    if isinstance(stalled, dict) and stalled.get('reroute_available') is False and not stalled.get('next_source'):
         return []
     if (step['uses'] == 'templates.produce' and result.get('state') in ('needs_input', 'needs_evidence')
             and (source := _collection_source(plan, step['id']))):
         parent = state['steps'].get(source, {})
+        pinned, replaceable = source_repair_scope(plan, step['id'], parent, result, documents)
         defects = frozen_track_deficits(plan, parent.get('result') or {}, result)
         if not defects:
             defects = [row for row in result.get('issues') or () if isinstance(row, dict)
                        and requires_source_change(row.get('dependency') or {})]
+        defects = [row for row in defects if row.get('evidence_row_id') not in pinned]
         if defects:
             task = _task(step, 'replace_collection_evidence', result, defects,
                          source_step=source, binding='replay_deficient_step')
@@ -917,16 +932,27 @@ def scoped_step_tasks(step, result, plan, state, documents):
                 task['completion']['value'] = (
                     f'Pilot a different binding on a rejected row. Preserve accepted rows and submit the '
                     f'corrected ledger through bindings.question_evidence_by_step[{step["id"]}].')
-                if (any(row.get('dependency') or row.get('check') == 'duplicate_observation' for row in findings) or
+                if (replaceable or
+                        any((row.get('dependency') or row.get('check') == 'duplicate_observation')
+                            and row.get('evidence_row_id') not in pinned for row in findings) or
                         (result.get('selection_witness') or {}).get('deficits')):
                     source = _collection_source(plan, step['id'])
                     if source and state['steps'].get(source, {}).get('state') == 'completed':
                         task['source_replacement'] = {
                             'tool': 'benchforge_pipeline_run', 'binding': 'replay_deficient_step',
                             'step': source, 'requires': ['evidence']}
+                        if any('slot_id' not in row for row in replaceable):
+                            task['scope']['candidate_sources'] = [
+                                {key: row[key] for key in ('template_id', 'evidence_row_id', 'evidence_id')}
+                                for row in replaceable if 'slot_id' not in row]
+                            task['scope']['evidence_rows'] = sorted({row['evidence_row_id'] for row in replaceable})
+                            task['completion']['value'] += (
+                                ' A rejected draft shares an admitted observation. Choose from the unpinned '
+                                'certified rows in scope.evidence_rows. These are candidates in no slot order.')
                         task['completion']['value'] += (
                             f' For a source deficit use bindings.replay_deficient_step with step={source} '
-                            'and evidence pointing to the corrected S3 ledger.')
+                            'and evidence pointing to the corrected S3 ledger. For a scoped replacement supply '
+                            'replaces_evidence_row_id for each changed row. Keep the measurement fixed.')
             else:
                 return []
             task['completion']['value'] += ' Keep measurement and quality fixed. Finding: ' + str(reason)[:240]
@@ -1203,6 +1229,13 @@ def readiness_tasks(plan, state, *, documents=None):
                 # The DSH projection preserves the completion envelope on resume.
                 task['completion']['source_replacement'] = task['source_replacement']
             attach_source_actions(task, plan, state)
+            stalled = result.get('repair_stalled')
+            alternative = stalled.get('next_source') if isinstance(stalled, dict) else None
+            if alternative:
+                actions = task['completion'].get('source_actions', [])
+                if any(action['arguments'] == alternative for action in actions):
+                    actions.sort(key=lambda action: action['arguments'] != alternative)
+                    task['scope']['suggested_source'] = alternative
             if task['completion']['binding'] == 'evidence_by_step':
                 _collection_recovery(task, plan, state, result)
             elif step['uses'] == 'templates.produce' and task['operation'] in (

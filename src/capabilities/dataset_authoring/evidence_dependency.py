@@ -32,11 +32,20 @@ class PublicInputGap(ValueError):
 
 
 def evidence_finding(error):
+    from capabilities.dataset_authoring.evidence_contract import (
+        MissingNativeDerivation, MissingObservation, NativeInputError, ReplayMismatch,
+    )
+
     if isinstance(error, PublicInputGap):
         return {'field': error.field, 'missing_roles': error.missing_roles, 'owner_stage': 'S4',
                 'recovery': 'bind_public_inputs', 'next': str(error)}
     if isinstance(error, EvidenceDependencyError):
         return {'dependency': error.dependency}
+    if isinstance(error, MissingObservation):
+        return {'dependency': {'kind': 'observation_source'}, 'next': str(error)}
+    if isinstance(error, (MissingNativeDerivation, NativeInputError, ReplayMismatch)):
+        field = 'answer_selector' if isinstance(error, ReplayMismatch) else 'provenance.derivation'
+        return {'field': field, 'next': str(error), 'local_revision': True}
     if isinstance(error, ParameterError):
         return {'field': error.field, 'expected': error.expected, 'next': str(error),
                 'local_revision': True,

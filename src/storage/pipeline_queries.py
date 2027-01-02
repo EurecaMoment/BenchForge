@@ -30,6 +30,14 @@ def _summary_document():
           'next', document->'next', 'missing_binding', document->'missing_binding',
           'stage', document->'stage', 'error', document->'error',
           'run_path', document->'run_path', 'stage_review', document->'stage_review',
+          'source_plan', document->'source_plan',
+          'decision', CASE WHEN document#>'{decision,state_rev}' IS NOT NULL THEN
+            jsonb_build_object(
+              'state_rev', document#>'{decision,state_rev}',
+              'contract_rev', document#>'{decision,contract_rev}',
+              'next_action', document#>'{decision,next_action}',
+              'release_status', document#>'{decision,release_status}')
+          END,
           'steps', COALESCE((
             SELECT jsonb_object_agg(step.key, jsonb_strip_nulls(jsonb_build_object(
               'state', step.value->'state', 'error', step.value->'error',

@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from capabilities import legacy_input as historic
+from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, ParameterError
 from capabilities.dataset_authoring.legacy_answers import canonical_label, canonical_parameter
 from capabilities.dataset_authoring.fixed_constraints import unique_choice
 from capabilities.dataset_authoring.fixed_native import dominant_direction
@@ -64,6 +65,11 @@ class Trajectory:
         if ordered and any(first['step'] >= second['step'] for first, second in zip(rows, rows[1:])):
             raise ValueError('Public frames must be in increasing observation order')
         return rows
+
+    def frame_map(self):
+        """Keep the display index and the native episode clock in separate fields."""
+        return [{'media_index': index, 'native_step': row['step'], 'job_id': row['jobs']['sensor_capture']}
+                for index, row in self.rows.items()]
 
 
 def camera_motion(episode, p):
@@ -600,6 +606,92 @@ def historical_members(episode, p):
                           if dominant_direction(point - anchor, axes)['label'] == relation['dominant_direction'])}
 
 
+def _inventory(row):
+    paths = row.get('object_inventory')
+    if not isinstance(paths, list) or any(not isinstance(path, str) or '/Objects/' not in path for path in paths):
+        raise EvidenceDependencyError('A complete native object inventory is required at the selected tick.',
+                                      'native_inventory', step=row['step'])
+    identifiers = [path.rsplit('/Objects/', 1)[1] for path in paths]
+    if len(set(identifiers)) != len(paths) or any(not key or '/' in key for key in identifiers):
+        raise EvidenceDependencyError('Object identifiers must be distinct in the complete region.',
+                                      'native_inventory', step=row['step'])
+    return sorted(identifiers)
+
+
+def _inventory_clock(episode, times, inventories, field):
+    """Only translate an unambiguous, inventory-verified public sequence."""
+    public = episode.public()
+    if not times or any(type(t) is not int for t in times):
+        raise ParameterError(field, 'Use integer native steps from the registered frame map.')
+    # A public subset can skip interior trajectory samples. Accept ordinals only
+    # when they refer to the exact retained observations in the registered log.
+    document = cached_file(episode.path, 'registered_episode', lambda: read(episode.path), capacity=32)
+    registered = document['trajectory']
+    media = list(episode.rows)
+    choices = []
+    for start in range(len(public) - len(times) + 1):
+        selected = public[start:start + len(times)]
+        native = [row['step'] for row in selected]
+        if times not in (native, media[start:start + len(times)]) and not all(
+                0 <= index < len(registered) and registered[index] == row
+                for index, row in zip(times, selected)):
+            continue
+        if inventories == [_inventory(row) for row in selected]:
+            choices.append(native)
+    if len(choices) != 1:
+        raise ParameterError(field, 'Match the ordered native steps and exact inventories in the registered '
+                             'trajectory. Use the frame map to translate public indices.')
+    return choices[0]
+
+
+def bind_inventory_clock(template, record, receipt):
+    """Resolve lifecycle input representations before replaying the original oracle."""
+    from capabilities.dataset_authoring.fixed_constraints import PROGRAMS as constraints, history_delta
+    from capabilities.task_catalog.observation_contracts import execution_template_id
+
+    if 'operator_program' in template or not record.get('provenance', {}).get('native_episode_id'):
+        return []
+    program = execution_template_id(template)
+    solver = PROGRAMS.get(program)
+    arrays = (constraints.get(program) is history_delta
+              and (template.get('observation_requirements') or {}).get('native_object_lifecycle'))
+    if solver not in (adjacent_lifecycle, lifecycle_events) and not arrays:
+        return []
+    parameters = record['parameters']
+    episode = Trajectory(record, receipt)
+    if solver is adjacent_lifecycle:
+        region = parameters.get('region')
+        if not isinstance(region, dict) or set(region) != {'scope', 'inventories'} or region['scope'] != 'full_scene':
+            raise ParameterError('region', 'Use {scope: full_scene, inventories: [sorted initial IDs, '
+                                 'sorted final IDs]} for two adjacent public native ticks.')
+        times = [parameters.get('t1'), parameters.get('t2')]
+        native = _inventory_clock(episode, times, region['inventories'], 'region.inventories')
+        update = dict(zip(('t1', 't2'), native))
+    else:
+        history = parameters.get('history')
+        if arrays and isinstance(history, list) and all(isinstance(ids, list) for ids in history):
+            return []
+        if (not isinstance(history, list) or len(history) != len(episode.rows)
+                or any(not isinstance(entry, dict) or set(entry) != {'time', 'inventory'}
+                       or not isinstance(entry['inventory'], list) for entry in history)):
+            raise ParameterError('history', 'Supply one {time, inventory} entry per public native step.')
+        times = [entry['time'] for entry in history]
+        inventories = [entry['inventory'] for entry in history]
+        native = _inventory_clock(episode, times, inventories, 'history')
+        update = {'history': inventories if arrays else
+                  [dict(entry, time=tick) for entry, tick in zip(history, native)]}
+    changed = [key for key, value in update.items() if parameters[key] != value]
+    if changed:
+        parameters.update(update)
+        spec = record['question_spec']
+        spec['parameter_bindings'] = dict(parameters)
+        if times != native and isinstance(spec.get('conditions'), list):
+            mapping = ', '.join(f'{index} -> {row["step"]}' for index, row in episode.rows.items()
+                                if row['step'] in native)
+            spec['conditions'] = [*spec['conditions'], 'Public frame index to native step: ' + mapping + '.']
+    return changed
+
+
 def adjacent_lifecycle(episode, p):
     """Only adjacent registered inventory snapshots can certify a lifecycle delta."""
     region = p['region']
@@ -615,15 +707,7 @@ def adjacent_lifecycle(episode, p):
     if len(pairs) != 1:
         raise ValueError('The measured inventory ticks must be adjacent in the native episode')
     first, last = pairs[0]
-    inventories = []
-    for row in (first, last):
-        paths = row.get('object_inventory')
-        if not isinstance(paths, list) or any(not isinstance(path, str) or '/Objects/' not in path for path in paths):
-            raise ValueError('Both ticks require a complete native object inventory')
-        identifiers = [path.rsplit('/Objects/', 1)[1] for path in paths]
-        if len(set(identifiers)) != len(paths) or any(not key or '/' in key for key in identifiers):
-            raise ValueError('Object identifiers must be distinct in the complete region')
-        inventories.append(sorted(identifiers))
+    inventories = [_inventory(first), _inventory(last)]
     if region['inventories'] != inventories:
         raise ValueError('Publish both sorted inventories exactly as registered')
     expected = set(first['object_inventory'])

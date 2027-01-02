@@ -169,6 +169,7 @@ export function attachReviewQueue(ctx, {review, advance, scopeFor,
   targetFor = session => ctx.get('benchforgeSessions')?.qualityTarget?.(session),
   limit = 8, globalReviewLimit = 8, sealBatchSize = 4, dispatchParallel = 4, onProgress}) {
   const parents = new Map();
+  const writes = new Set();
   const activeReviews = new Set();
   const logger = ctx.logger('benchforge-s5-review');
   const lifetime = new AbortController();
@@ -183,9 +184,14 @@ export function attachReviewQueue(ctx, {review, advance, scopeFor,
   // Dispatch and replay can finish concurrently. Commit snapshots in order
   // so an older write cannot restore an already reconciled job on restart.
   function persist(root, target, record) {
+    if (lifetime.signal.aborted) return Promise.resolve();
     const write = () => saveReviewQueueState(root, target, record);
-    record.saving = record.saving ? record.saving.then(write, write) : write();
-    return record.saving;
+    const saving = record.saving ? record.saving.then(write, write) : write();
+    record.saving = saving;
+    writes.add(saving);
+    const settled = () => writes.delete(saving);
+    saving.then(settled, settled);
+    return saving;
   }
 
   function replayReady(parent, record, root, target, scope, signal, due = false, exhausted = []) {
@@ -195,6 +201,7 @@ export function attachReviewQueue(ctx, {review, advance, scopeFor,
     record.advancePending = true;
     record.advancing = Promise.resolve().then(async () => {
       await persist(root, target, record);
+      if (signal.aborted || parents.get(parent.id) !== record) return;
       const result = await advance(root,target,parent,signal,scope);
       if (!result?.executor_active) {
         record.seals = Math.max(0, record.seals - seals);
@@ -401,11 +408,15 @@ export function attachReviewQueue(ctx, {review, advance, scopeFor,
     for (const parent of ctx.agents.list()) if (!parent.session?.header?.parentSession) schedule(parent);
   }, 12000);
   retryTimer.unref?.();
-  ctx.effect(()=>()=>{
+  ctx.effect(()=>async ()=>{
     clearInterval(retryTimer);
     lifetime.abort();
     for (const record of parents.values()) clearTimeout(record.timer);
+    const advances = [...parents.values()].map(record=>record.advancing).filter(Boolean);
     parents.clear();
+    // Do not hand the workspace to the next host while an earlier journal
+    // rename or an admitted runner invocation can still write into it.
+    await Promise.allSettled([...writes, ...advances]);
   });
   return schedule;
 }

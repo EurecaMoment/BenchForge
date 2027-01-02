@@ -1,6 +1,6 @@
 """Compile a five-stage assessment into explicit, verifiable dependencies."""
 from copy import deepcopy
-from capabilities.benchmark_design.stages import CONTRACT, STAGES, COLLECTION_OPERATIONS
+from capabilities.benchmark_design.stages import CONTRACT, STAGES, COLLECTION_OPERATIONS, RECEIPT_OPERATIONS
 
 
 # Keep an independent delivery unit small enough for a targeted replay.
@@ -83,6 +83,9 @@ def complete_production_steps(steps, selections=None, *, groups=(), coupled_temp
 def bind_production_steps(draft):
     """Compile unambiguous edges in an authored plan before the S1 review."""
     steps = deepcopy(draft)
+    for step in steps:
+        if step.get('uses') in RECEIPT_OPERATIONS:
+            step.pop('await_terminal', None)
     operations = {step.get('uses') for step in steps}
     if COLLECTION_OPERATIONS & operations and 'scene.acceptance' not in operations:
         index = next(i for i, step in enumerate(steps) if step['uses'] in COLLECTION_OPERATIONS)

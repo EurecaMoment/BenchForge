@@ -6,11 +6,11 @@ from capabilities.dataset_authoring.public_sensors import (
     SCHEMA as PUBLIC_SENSOR_SCHEMA_V2, is_sensor_page, validate_sensor_manifest, validate_sensor_pages,
 )
 from capabilities.dataset_authoring.replay_cache import cached_file
+from capabilities.dataset_authoring.question_writing import validate_public_metadata
 from storage.artifacts import read
 
 
-PRIVATE_ASSET_FIELDS = {'answer', 'answers', 'oracle', 'oracle_detail', 'ground_truth', 'gold',
-                        'authority', 'private', '_benchforge_derived_answer', 'objects_gt', 'object_gt', 'point_world',
+PRIVATE_ASSET_FIELDS = {'objects_gt', 'object_gt', 'point_world',
                         'settled_center_m', 'size_xyz_m', 'world_transform'}
 PUBLIC_IMAGE_SUFFIXES = {'.bmp', '.jpeg', '.jpg', '.png', '.tif', '.tiff', '.webp'}
 PUBLIC_VIDEO_SUFFIXES = {'.avi', '.m4v', '.mkv', '.mov', '.mp4', '.webm'}
@@ -90,21 +90,10 @@ def validate_public_assets(files, private_source=None, cache=None):
             continue
         if stat.st_size > 2 * 1024 * 1024:
             raise ValueError('Public asset JSON exceeds the supported size')
-        # Recursively inspect public JSON, rejecting it if private answers or object ground truth fields are found.
-        def no_private_fields(node):
-            if isinstance(node, dict):
-                if PRIVATE_ASSET_FIELDS & {str(key).casefold() for key in node}:
-                    raise ValueError('Public asset contains private answer or object-truth fields')
-                for child in node.values():
-                    no_private_fields(child)
-            elif isinstance(node, list):
-                for child in node:
-                    no_private_fields(child)
-
         cached = cache.get(version) if cache is not None else None
         if cached is None:
             value = read(file)
-            no_private_fields(value)
+            validate_public_metadata(value, field='asset', forbidden=PRIVATE_ASSET_FIELDS)
             schema = value.get('schema') if isinstance(value, dict) else None
             manifest = value if schema == PUBLIC_SENSOR_SCHEMA_V2 else None
             if schema in (PUBLIC_SENSOR_SCHEMA, PUBLIC_SENSOR_SCHEMA_V2):

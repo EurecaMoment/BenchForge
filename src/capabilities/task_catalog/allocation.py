@@ -38,8 +38,11 @@ def instance_quotas(selections):
             raise ValueError(f'{tid}: specify layouts, instances, max_items_per_instance and optional conditions and instance_kind')
         if quota.get('instance_kind', 'state') not in ('state', 'observation'):
             raise ValueError(f'{tid}: instance_kind must be state or observation')
-        if any(type(quota[key]) is not int or not 1 <= quota[key] <= counts[tid] for key in required):
-            raise ValueError(f'{tid}: coverage quotas must be positive integers within its question allocation')
+        invalid = sorted(key for key in required
+                         if type(quota[key]) is not int or not 1 <= quota[key] <= counts[tid])
+        if invalid:
+            raise ValueError(f'{tid}: coverage quotas must be positive integers within its question allocation. '
+                             f'Use 1..{counts[tid]} for {", ".join(invalid)} and keep layouts <= instances.')
         if quota['layouts'] > quota['instances']:
             raise ValueError(f'{tid}: instance quota must cover every required layout')
         conditions = quota.get('conditions', {})

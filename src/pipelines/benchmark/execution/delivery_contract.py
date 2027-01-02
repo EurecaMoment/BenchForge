@@ -780,7 +780,7 @@ def verify_package(root, result, questions, authority, *, batch_work=None, revie
             try:
                 templates = {row['id']: row for row in read(root / 'protocols.json')['templates']}
                 verify_delivery_proofs(quality, questions, {row['item_id']: row for row in authority}, templates,
-                                       batch_work=batch_work, review_fraction=review_fraction,
+                                       dataset_root=root, batch_work=batch_work, review_fraction=review_fraction,
                                        repaired=result.get('repaired_items', ()),
                                        scope=binding['scope'] if binding else None)
                 if any(not matches_version(path, expected)

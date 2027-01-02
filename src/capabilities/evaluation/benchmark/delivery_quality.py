@@ -16,7 +16,8 @@ from capabilities.dataset_authoring.answer_contracts import AnswerContractError,
 from capabilities.dataset_authoring.collection_recovery import bind_frozen_public_query, prepare_parameters
 from capabilities.dataset_authoring.control_files import CONTROL_ROLES, read_control_file, unwrap_control_pair
 from capabilities.dataset_authoring.evidence_contract import ReplayMismatch
-from capabilities.dataset_authoring.production import project_assessment_packet
+from capabilities.dataset_authoring.production import project_assessment_packet, verify_contact_source
+from capabilities.dataset_authoring.measurement_roles import METRIC_INPUT_POLICY, exact_contact
 from capabilities.dataset_authoring.item_index import indexed_item
 from capabilities.dataset_authoring.replay_cache import cached_file, version, with_replay_cache
 from capabilities.dataset_authoring.question_controls import (
@@ -25,13 +26,14 @@ from capabilities.dataset_authoring.question_controls import (
     valid_control_pair, valid_control_record,
 )
 from capabilities.dataset_authoring.question_writing import (
-    internal_reference_mentions, question_text, requires_wording_review, validate_spec,
+    PublicMetadataError, internal_reference_mentions, question_text, requires_wording_review,
+    validate_public_declarations, validate_spec,
 )
 from capabilities.dataset_authoring.quality import (
     AnswerInstructionError, DuplicateOrderedChoice, choice_shortcut_issues, constant_choice_shortcuts, validate_choice,
 )
 from capabilities.dataset_authoring.source_binding import (
-    CERTIFIED_CENTER_PROGRAMS, certified_center_inputs, observation_sources, validate_source_binding,
+    CERTIFIED_CENTER_PROGRAMS, certified_center_inputs, checked_derivation, observation_sources, validate_source_binding,
 )
 from capabilities.task_catalog.execution_support import PUBLIC_PROGRAM_IDS, execution_template_id
 from capabilities.dataset_authoring.trajectory_evidence import item_episode_options, validate_native_episode
@@ -62,6 +64,8 @@ def _control_sample(tid, items, answers):
 def quality_work(questions, answers, templates, *, variants=None, review_variants=None,
                  review_fraction=0, inherited=None):
     """Choose reproducible samples within each template."""
+    from capabilities.dataset_authoring.measurement_roles import contact_needs_review
+
     groups = defaultdict(list)
     work = {}
     inherited = inherited or {}
@@ -80,7 +84,8 @@ def quality_work(questions, answers, templates, *, variants=None, review_variant
         named_references = isinstance(presentation.get('stem'), str) and internal_reference_mentions(
             presentation, gold['parameters'])
         prior = inherited.get(item, {})
-        work[item] = {'review': bool(prior.get('review')), 'ablation': False, 'control': False}
+        review = bool(prior.get('review')) or contact_needs_review(template, presentation)
+        work[item] = {'review': review, 'ablation': False, 'control': False}
         groups[question['template_id']].append((item, (
             wording, len(question.get('media', ())), len(question.get('assets', ())),
             bool(question.get('interaction')), len(presentation.get('options', ())), bool(named_references),
@@ -152,6 +157,11 @@ def delivery_sample(questions, answers, templates, batch_work, review_fraction, 
                 if not challenge(answers[item]):
                     raise ValueError('A replacement cannot drop its required challenge omission review')
                 checks['ablation'] = True
+    from capabilities.dataset_authoring.measurement_roles import contact_needs_review
+
+    for question in questions:
+        if contact_needs_review(templates[question['template_id']], question['question_presentation']):
+            work[question['item_id']]['review'] = True
     for item in repaired:
         work[item]['review'] = True
     return work
@@ -194,7 +204,7 @@ def review_item(root, question, omitted, *, _signed_text=None):
     return _review_item(root, _review_question(question), omitted, _signed_text=_signed_text)
 
 
-def _review_item(root, question, omitted, *, _signed_text=None):
+def _review_item(root, question, omitted, *, _signed_text=None, stage_files=True):
     from capabilities.dataset_authoring.question_writing import question_text
     from capabilities.dataset_authoring.production import (
         observation_bundles, packaged_public_assets, packaged_public_media,
@@ -221,9 +231,10 @@ def _review_item(root, question, omitted, *, _signed_text=None):
             if removed:
                 review_path = (root / '.benchforge' / 'assessment-review' /
                                question['item_id'] / f"{ref['index']:04d}_{path.name}")
-                review_path.parent.mkdir(parents=True, exist_ok=True)
-                review_path.write_text(json.dumps(projected, ensure_ascii=False, indent=2) + '\n',
-                                       encoding='utf-8')
+                if stage_files:
+                    review_path.parent.mkdir(parents=True, exist_ok=True)
+                    review_path.write_text(json.dumps(projected, ensure_ascii=False, indent=2) + '\n',
+                                           encoding='utf-8')
         files.append({'file': str(logical_path(review_path)), 'label': ref['label']})
         for index, file in enumerate(linked, start=1):
             review_file = file
@@ -242,9 +253,10 @@ def _review_item(root, question, omitted, *, _signed_text=None):
                 if removed:
                     review_file = (root / '.benchforge' / 'assessment-review' /
                                    question['item_id'] / f'linked_{index:04d}_{file.name}')
-                    review_file.parent.mkdir(parents=True, exist_ok=True)
-                    review_file.write_text(json.dumps(projected, ensure_ascii=False, indent=2) + '\n',
-                                           encoding='utf-8')
+                    if stage_files:
+                        review_file.parent.mkdir(parents=True, exist_ok=True)
+                        review_file.write_text(json.dumps(projected, ensure_ascii=False, indent=2) + '\n',
+                                               encoding='utf-8')
             link_label = file.name if ref['representation'] == 'public_json' else f'data {index}'
             files.append({'file': str(logical_path(review_file)), 'label': f"{ref['label']} · {link_label}"})
     unique = {}
@@ -450,6 +462,13 @@ def _review_attachment_path(path, root):
     return parts
 
 
+def _verified_review(envelope, access):
+    payload = envelope['payload']
+    if not hmac.compare_digest(_sign(access, payload.encode()), envelope['signature']):
+        raise ValueError('Invalid independent item review receipt')
+    return json.loads(payload)
+
+
 def review_receipt(root, question, omitted, authority=None):
     access = current_access()
     if not access or not access.template_key:
@@ -463,10 +482,7 @@ def review_receipt(root, question, omitted, authority=None):
         if prior is None:
             return None
         envelope, previous, key = prior
-    payload = envelope['payload']
-    if not hmac.compare_digest(_sign(access, payload.encode()), envelope['signature']):
-        raise ValueError('Invalid independent item review receipt')
-    proof = json.loads(payload)
+    proof = _verified_review(envelope, access)
     # A previously signed packet may use the old headings. Replay exactly the
     # same omission first. Evidence, metadata and interaction bindings stay exact.
     if not isinstance(proof.get('public'), dict) or not isinstance(proof['public'].get('item'), dict):
@@ -1154,6 +1170,9 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
     dependencies = source['quality_dependencies'] | verify_public_binding(
         root, published_question, source, presentation_repair=presentation_repair,
         projection_version=authority.get('navigation_public_projection'), template=template)
+    dependencies.update(verify_contact_source(template, source['parameters'],
+                                              published_question['question_presentation'], accepted,
+                                              record=frozen['record'], base=Path(frozen['base'])))
     presentation = question['question_presentation']
     if template.get('base_template_id', template['id']) in ('C28-T03', 'C63-T03'):
         from capabilities.dataset_authoring.question_writing import (
@@ -1166,7 +1185,8 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
 
     vocabulary = (source['parameters'] if template.get('base_template_id', template['id']) == 'C66-T01'
                   and 'class_dictionary' in source['parameters'] else None)
-    validate_visible_input_claims(question, lambda value: public_file(root, value), vocabulary=vocabulary)
+    validate_visible_input_claims(question, lambda value: public_file(root, value), vocabulary=vocabulary,
+                                  template=template)
     validate_choice(template, source['oracle'], published_question['question_presentation'],
                     parameters=source['parameters'])
     validate_choice(template, source['oracle'], presentation, parameters=source['parameters'])
@@ -1251,7 +1271,7 @@ def check_item(root, question, authority, template, receipts, policy, variants, 
         full_review = None
     if work['review'] or full_review is not None:
         full = full_review
-        count = (len(review_item(root, published_question, None)['attachments']) + len(presentation['context'])) if work['ablation'] else 0
+        count = _omission_count(root, published_question) if work['ablation'] else 0
         omissions = [review_receipt(root, published_question, index, authority) for index in range(count)]
         omissions = [None if (_review_needs_format_repair(question, proof)
                               or (proof and proof['result'].get('answer_contract_error'))) else proof
@@ -1350,14 +1370,53 @@ def _control_revision(*inputs):
     return blake2b(encoded, digest_size=20).hexdigest()
 
 
+def _control_binding(question, gold, template, policy_revision):
+    return _control_revision(question, gold, template, policy_revision,
+                             *([METRIC_INPUT_POLICY] if exact_contact(template) else []))
+
+
 def _control_baseline(question, gold, template, policy):
     """Include the frozen public packet, oracle, intervention program and authorization."""
-    return _control_revision(question, gold, template, _control_revision(policy or {}))
+    return _control_binding(question, gold, template, _control_revision(policy or {}))
+
+
+def _omission_count(root, question):
+    """Count the same projected facts and distinct files shown to the blind reviewer."""
+    projected = _review_question(question)
+    if root is not None:
+        attachments = _review_item(root, projected, None, stage_files=False)['attachments']
+    else:
+        # Detached callers can reconstruct an image-only packet without opening files.
+        from capabilities.dataset_authoring.observation_inputs import references, row_files
+
+        refs = references(projected)
+        if any(ref['representation'] != 'image' for ref in refs):
+            raise ValueError('Checking linked omission evidence requires the dataset root')
+        attachments = {row_files(projected, ref['source'])[ref['index']] for ref in refs}
+    return len(attachments) + len(projected['question_presentation']['context'])
+
+
+def _verify_omission_receipts(item, reviewers, receipts):
+    access = current_access()
+    if not access or not access.template_key:
+        return
+    for index, (reviewer, name) in enumerate(zip(reviewers, receipts, strict=True)):
+        if Path(name).name != name:
+            raise ValueError(f'{item}: expected an independent review receipt filename')
+        envelope = json.loads(read_bytes(access.root_path, REVIEW_FOLDER / name, limit=512 * 1024))
+        proof = _verified_review(envelope, access)
+        public = proof['public']
+        omitted = index - 1 if index else None
+        if (public['item']['item_id'] != item or proof['reviewer'] != reviewer
+                or public['omitted'] != omitted):
+            raise ValueError(f'{item}: independent review receipt does not match its omission')
 
 
 def verify_delivery_proofs(quality, questions, answers, templates, *, batch_work=None,
-                           review_fraction=0, repaired=(), scope=None):
+                           review_fraction=0, repaired=(), scope=None, dataset_root=None):
     """Reconcile the signed review dependencies and sampled roles with the delivered items."""
+    from capabilities.dataset_authoring.measurement_roles import contact_needs_review
+
     if (quality.get('schema') != QUALITY_POLICY or quality.get('control_policy') != COUNTERFACTUAL_PREFLIGHT
             or not quality.get('source_policy_revision')):
         raise ValueError('S5 needs a current control and review policy receipt')
@@ -1373,21 +1432,35 @@ def verify_delivery_proofs(quality, questions, answers, templates, *, batch_work
     for question in questions:
         item = question['item_id']
         row, checks = checked[item], sample[item]
+        if batch_work is None:
+            # A shard alone cannot reconstruct a global draw. Its local forced
+            # duties still apply, even when the original batch is unavailable.
+            if quality.get('sample_scope') == 'batch':
+                mandatory = item in repaired or contact_needs_review(
+                    templates[question['template_id']], question['question_presentation'])
+                missing = mandatory and not checks.get('review')
+            else:
+                missing = any(required[item][duty] and not checks.get(duty) for duty in ('review', 'ablation'))
+            if missing:
+                raise ValueError(f'{item}: S5 dropped a required independent review or ablation')
         if checks['review'] or checks['ablation']:
+            expected = _omission_count(dataset_root, question) if checks['ablation'] else 0
             reviewers = [row.get('blind_review'), *row.get('omission_reviews', ())]
             receipts = row.get('review_receipts', ())
             if (not all(isinstance(name, str) and name.strip() for name in reviewers)
                     or len(set(reviewers)) != len(reviewers)
-                    or row.get('omission_count') != len(reviewers) - 1
+                    or row.get('omission_count') != expected or len(reviewers) != expected + 1
                     or len(set(receipts)) != len(reviewers) or len(receipts) != len(reviewers)
                     or (quality.get('item_binding_revision') and not set(receipts) <= dependencies)):
                 raise ValueError(f'{item}: S5 is missing an independent review receipt')
+            if checks['ablation']:
+                _verify_omission_receipts(item, reviewers, receipts)
         if checks['control'] != required[item]['control']:
             raise ValueError(f'{item}: S5 counterfactual sample changed')
         if not checks['control']:
             continue
         template = templates[question['template_id']]
-        baseline = _control_revision(question, answers[item], template, quality['source_policy_revision'])
+        baseline = _control_binding(question, answers[item], template, quality['source_policy_revision'])
         proofs = row.get('control_proofs', {})
         if (set(proofs) != set(CONTROL_ROLES) or proofs != quality['control_proofs'].get(item)
                 or row.get('changed') != 'answer_changed' or row.get('invariant') != 'answer_preserved'
@@ -1501,6 +1574,9 @@ def verify_control_pair(gold, template, source, pair, bases, projections, *, rec
             continue
         record = pair[role]
         try:
+            if not valid_control_record(record, template['id']):
+                raise ValueError('Control template_id and provenance must match the frozen measurement')
+            checked_derivation(record['provenance'])
             if control_cache is not None and baseline_revision:
                 receipt = receipts.for_record(record)
                 inputs[role] = _control_revision(baseline_revision, role, record, str(bases[role]),
@@ -1530,8 +1606,6 @@ def verify_control_pair(gold, template, source, pair, bases, projections, *, rec
                 evidence[role] = (control_identity(record), projection[2])
                 replayed[role] = baseline
                 continue
-            if not valid_control_record(record, template['id']):
-                raise ValueError('Control template_id and provenance must match the frozen measurement')
             if role in projections and (role in authored or projections[role][0] != role):
                 raise ValueError('A projection must match its registered role and frozen source')
             variant = replay(template, deepcopy(record), bases[role], receipts, policy, config=config,
@@ -1551,7 +1625,12 @@ def verify_control_pair(gold, template, source, pair, bases, projections, *, rec
                           'reference_frame': variant['reference_frame'],
                           'media': [str(path) for path in variant['media']],
                           'assets': [str(path) for path in variant['assets']]}
-                validate_visible_input_claims(packet, Path)
+                validate_visible_input_claims(packet, Path, template=template)
+                if exact_contact(template):
+                    presentation = packet['question_presentation']
+                    validate_choice(template, variant['oracle'], presentation, parameters=variant['parameters'])
+                    variant['quality_dependencies'].update(verify_contact_source(
+                        template, variant['parameters'], presentation, receipt, record=record, base=bases[role]))
             public_program = execution_template_id(template) in PUBLIC_PROGRAM_IDS
             if not public_program and baseline['task_id'] != receipt['task_id']:
                 layout = receipt_layout(baseline)
@@ -2212,6 +2291,7 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                 issues.append(shortcut_issues[key])
                 continue
             try:
+                validate_public_declarations(question)
                 verified = verified_collection_record(authority, template, collection_ledgers)
                 mapped_detection = (template.get('base_template_id', template['id']) == 'C66-T01'
                                     and 'class_dictionary' in authority.get('parameters', {}))
@@ -2225,6 +2305,7 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                 declared_names = required_named_attachment_files(
                     question['question_presentation'], question.get('provided_information', ()))
                 binding = blake2b(json.dumps([QUALITY_POLICY, COUNTERFACTUAL_PREFLIGHT, role_proofs.get(key),
+                                              *([METRIC_INPUT_POLICY] if exact_contact(template) else []),
                                               'public-answer-instructions/v2',
                                               *(['control-unit-consistency/v1'] if template['output_kind'] in (
                                                   'numeric', 'vector3') else []),
@@ -2354,6 +2435,9 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
                                'check': 'answer_instructions', 'issue': str(error),
                                **({'recovery': 'revise_question_evidence', 'reason': 'duplicate_options'}
                                   if isinstance(error, DuplicateOrderedChoice) else {})})
+            except PublicMetadataError as error:
+                issues.append({'item_id': key, 'template_id': template['id'], 'check': 'public_binding',
+                               'field': error.field, 'issue': str(error), 'recovery': 'revise_question_evidence'})
             except (ValueError, KeyError, TypeError, OSError) as error:
                 issues.append({'item_id': key, 'template_id': template['id'],
                                'check': 'program_check', 'issue': str(error)})
@@ -2373,6 +2457,7 @@ def audit_delivery(root, directory, questions, answers, receipts, args, config):
         elif diagnostics := role_diagnostics.get(issue['item_id']):
             issue['role_diagnostics'] = {role: diagnostics[role] for role in issue['required'] if role in diagnostics}
     report = {'schema': QUALITY_POLICY, 'state': 'needs_input' if issues else 'passed',
+              **({'sample_scope': 'batch'} if args.get('_batch_work') else {}),
               'control_policy': COUNTERFACTUAL_PREFLIGHT, 'source_policy_revision': _control_revision(policy or {}),
               'sample': work, 'control_proofs': role_proofs,
               **({'control_feedback': control_issues} if control_issues else {}),

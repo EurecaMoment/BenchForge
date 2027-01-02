@@ -5,6 +5,12 @@ from pathlib import Path
 CONTRACT = json.loads((Path(__file__).parent / 'resources/production-stages.json').read_text(encoding='utf-8'))
 STAGES = tuple(row['id'] for row in CONTRACT['stages'])
 COLLECTION_OPERATIONS = frozenset(CONTRACT['collection_operations'])
+RECEIPT_OPERATIONS = frozenset(CONTRACT['required_operations']) | COLLECTION_OPERATIONS
+
+
+def awaits_job(step):
+    """Only external job lifecycles use SUCCEEDED/FAILED_FINAL/CANCELED."""
+    return step.get('uses') not in RECEIPT_OPERATIONS and bool(step.get('await_terminal'))
 
 
 # Map production steps to their corresponding benchmark design stages.

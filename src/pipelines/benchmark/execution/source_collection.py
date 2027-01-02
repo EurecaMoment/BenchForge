@@ -9,7 +9,9 @@ from urllib.error import HTTPError
 from capabilities.dataset_authoring.collection_recovery import (
     certified_instance, freeze_collection, navigation_instance, public_bindings,
 )
-from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, ParameterError, PublicInputGap
+from capabilities.dataset_authoring.evidence_dependency import (
+    EvidenceDependencyError, ParameterError, PublicInputGap, evidence_finding,
+)
 from capabilities.dataset_authoring.observation_inputs import sensor_channels
 from capabilities.dataset_authoring.public_sensors import MOUNT_CONTRACT
 from capabilities.dataset_authoring.production import (
@@ -59,7 +61,7 @@ def _require_certified_public_views(record, template, base):
     if required_views > 1:
         media = record.get('media') or ()
         frames = frame_keys(record.get('provenance') or {})
-        identities = {((frames[index] if frames else None) or Path(base, name).resolve())
+        identities = {((frames[index] if index < len(frames) else None) or Path(base, name).resolve())
                       for index, name in enumerate(media)}
         if len(identities) < required_views:
             raise EvidenceDependencyError(
@@ -72,23 +74,18 @@ def _require_certified_public_views(record, template, base):
 
 def _check_visible_targets(capture, record, targets):
     """A scene-level witness must also be usable in the public observation."""
-    from capabilities.dataset_authoring.native_primitives import visible
+    from capabilities.dataset_authoring.native_primitives import visible_targets
 
-    view = capture.view(0)
-    available = [name for name in targets if visible(view, name)]
-    if not available:
-        raise EvidenceDependencyError(
-            'No eligible target is visible in the first public view. Bind another approved view or capture '
-            'a view showing one of these source IDs: ' + ', '.join(targets[:6]),
-            'public_view_binding', target_ids=targets[:6])
+    available = visible_targets(capture, targets, [0])
     parameters = record.get('parameters')
     declared = [record.get('object_id')]
     if isinstance(parameters, dict):
         declared.extend([parameters.get('object'), parameters.get('object_id')])
     chosen = [value for value in declared if value is not None]
     if any(value not in available or value != chosen[0] for value in chosen):
-        raise ValueError('Bind one visible native target consistently in object_id and parameters.object. '
-                         'Available source IDs in this view: ' + ', '.join(available[:6]))
+        raise ParameterError('object', 'Bind one visible native target consistently in object_id and '
+                             'parameters.object. Available source IDs in this view: ' + ', '.join(available[:6]),
+                             candidates=available[:6])
     return available
 
 
@@ -103,14 +100,24 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
     from capabilities.task_catalog.execution_support import STATIC_INSTANCE_FAMILIES, execution_template_id
     from capabilities.dataset_authoring.measurement_roles import validate_parameters
 
+    base_id = execution_template_id(template)
+    operands = record.get('parameters', record.get('params'))
     try:
-        validate_parameters(template, record.get('parameters', record.get('params')))
+        if (base_id == 'C27-T01' and 'operator_program' not in template
+                and not template.get('world_program') and isinstance(operands, dict)):
+            from capabilities.dataset_authoring.collection_recovery import _bind_annotated_points
+            from capabilities.dataset_authoring.source_binding import checked_derivation
+
+            checked_derivation(record.get('provenance') or {})
+            operands = dict(operands)
+            _bind_annotated_points(operands, record)
+            record = {**record, 'parameters': operands}
+        validate_parameters(template, operands)
     except ParameterError as error:
         if admission is None or record.get('derive_answer') is True or (record.get('provenance') or {}).get('derivation'):
             raise
         admission['query_revision'] = {'field': error.field, 'next': str(error)[:512]}
         return probe_measurement_source({**record, 'parameters': {}}, template, base, receipt, admission)
-    base_id = execution_template_id(template)
     dependencies = probe_measurement_source(record, template, base, receipt, admission)
 
     family = STATIC_INSTANCE_FAMILIES.get(template['id'])
@@ -190,9 +197,19 @@ def _preflight_declared_query(record, template, base, receipt, *, admission=None
             raise ValueError('This capture has no authored semantic part on an accepted object. '
                              'Use a compatible native asset or a template for whole-object matching.')
         dependencies.update(capture.dependencies)
-    if base_id in CONTAINER_PROGRAMS and 'operator_program' not in template and receipt.get('source_directory'):
+    if (base_id in CONTAINER_PROGRAMS and 'operator_program' not in template
+            and not template.get('world_program') and receipt.get('source_directory')):
+        from capabilities.dataset_authoring.stock_visibility_variants import (
+            PROGRAMS, full_containment, visible_containment_targets,
+        )
+
         capture = _capture(record, base, receipt)
         require_container_source(base_id, capture.entities())
+        if PROGRAMS.get(base_id) is full_containment:
+            available = visible_containment_targets(capture, indices=range(len(capture.media)))
+            if admission is not None:
+                admission['visible_target_ids'] = available['object']
+                admission.setdefault('source_options', {})['visible_container_ids'] = available['container'][:8]
         dependencies.update(capture.dependencies)
     parameters = record.get('parameters')
     origin = record['provenance']
@@ -686,9 +703,9 @@ def _bind_observation_row(record, frozen, base, *, catalog=None):
         bindings = spec.get('parameter_bindings') if isinstance(spec, dict) else None
         for fields in (bound.get('parameters'), bindings, bound.get('parameter_bindings')):
             if isinstance(fields, dict) and 'object' in fields and fields['object'] not in targets:
-                raise ValueError('Set parameters.object and question_spec.parameter_bindings.object to the '
-                                 'same visible source ID for this evidence_row_id. Available IDs: '
-                                 + ', '.join(targets[:6]))
+                raise ParameterError('object', 'Bind the same visible source ID in question_spec.parameter_bindings. '
+                                     'Available IDs: ' + ', '.join(targets[:6]),
+                                     actual=fields['object'], candidates=targets[:6])
     for field in ('provided_information', 'reference_frame', 'history_access_mode'):
         if field in frozen:
             bound.setdefault(field, frozen[field])
@@ -822,6 +839,7 @@ def require_collected_question_sources(source, collection, *, template_ids=None,
                     raise ValueError(issue) from error
                 identity = record if isinstance(record, dict) else {}
                 excluded.append({'record': index, 'check': 'collection_binding', 'issue': issue,
+                                 **evidence_finding(error),
                                  **{key: identity[key] for key in ('template_id', 'item_id', 'evidence_row_id')
                                     if isinstance(identity.get(key), str)}})
                 continue
@@ -1155,9 +1173,21 @@ def certify_collection_sources(arguments, directory, environment, client, *, pre
             if episode and episode.get('path'):
                 dependencies.add(episode['path'])
             row_versions = {str(Path(path).resolve()): file_version(path) for path in dependencies}
+            options = admission.pop('source_options', {})
+            if targets := admission.get('visible_target_ids'):
+                options['visible_target_ids'] = targets[:8]
+            if episode and episode.get('path') and episode.get('version') and retained_references(origin):
+                from capabilities.dataset_authoring.fixed_temporal import Trajectory
+
+                try:
+                    options['frame_map'] = Trajectory(record, receipt).frame_map()
+                except (ValueError, KeyError, TypeError, OSError):
+                    # Some evidence protocols have no registered trajectory clock.
+                    # An unavailable mapping cannot authorize any conversion.
+                    options['frame_map_status'] = 'unknown'
             proof = measurement_feasibility(query, required, replayed=admission.get('oracle_replayed', False),
                                             query_revision=admission.pop('query_revision', None),
-                                            options=admission.pop('source_options', None))
+                                            options=options)
             record['_observation_admission'] = {'schema': OBSERVATION_COLLECTION,
                 'accepted_source_verified': True, 'public_files_verified': True,
                 'evidence_id': reusable_observation['evidence_id'], 'measurement_feasibility': proof,

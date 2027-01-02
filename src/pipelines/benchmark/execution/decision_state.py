@@ -127,7 +127,12 @@ def transition(plan, state, *, documents=None):
     ready = [name for name, entry in queue.items() if entry['state'] == 'ready']
     recovery_tasks = readiness_tasks(plan, state, documents=documents)
     if recovery_tasks and plan.get('measurement_slots') is not None:
-        scope_measurements(plan, state, recovery_tasks, bound_slots)
+        from pipelines.benchmark.execution.native_draft import retained_input
+
+        retained = {name: retained_input(row['result'], documents)
+                    for name, row in state.get('steps', {}).items()
+                    if (row.get('result') or {}).get('retained_questions')}
+        scope_measurements(plan, state, recovery_tasks, bound_slots, retained_inputs=retained)
     for task in recovery_tasks:
         if task['operation'] == 'replace_collection_evidence':
             # Older ledgers counted rows which a later replay proved unusable.
@@ -154,7 +159,8 @@ def transition(plan, state, *, documents=None):
     quantity = evaluate_allocation(authored, expected, **contract['quantity'])
     if state.get('release'):
         action = 'released'
-    elif state.get('state') in ('budget_exhausted', 'failed', 'plan_superseded', 'cancelled', 'needs_infrastructure'):
+    elif state.get('state') in ('paused', 'waiting_user', 'budget_exhausted', 'failed', 'plan_superseded',
+                                'cancelled', 'needs_infrastructure'):
         action = state['state']
     elif (state.get('stage_review') or {}).get('can_continue') is False:
         action = 'stage_review'

@@ -6,18 +6,27 @@ export const presentationPatch = 'Presentation fields only, e.g. {stem:"revised 
 export const recoveryUsage = 'For the primary task use bindings={recovery:{state_rev,task_id,value}} alone. For a batch put the array inside recovery, with distinct targets and one binding. Omit value only for automatic replay.';
 
 export const sourceReplayGuidance = 'Choose the smallest repair supported by the current finding. ' +
-  'If a control or wording repair cannot work, use an offered completion.alternatives route directly in bindings.replay_deficient_step, separate from recovery. ' +
+  'If a local repair cannot work, use an offered completion.source_replacement or completion.alternatives route directly in bindings.replay_deficient_step, separate from recovery. ' +
   'For S4 change the object or question parameters on approved observations. For S3 inspect completion.source_actions for another authorized object, view or scene. Reuse approved observations or recapture and register fresh evidence within the capture budget. ' +
   'Set replaces_evidence_row_id on each new S3 row. Preserve the measurement slot, approved sources, quotas and accepted rows. ' +
   'Change a failed proposal before retrying. Keep independent review mandatory for replacements. Choose within the frozen contract without asking the user.';
 
 export function sourceReplays(completion) {
-  if (!Array.isArray(completion?.alternatives)) return [];
-  return completion.alternatives.filter(route => route?.tool === 'benchforge_pipeline_run' &&
+  const routes = Array.isArray(completion?.alternatives) ? completion.alternatives : [];
+  const available = routes.filter(route => route?.tool === 'benchforge_pipeline_run' &&
     route.binding === 'replay_deficient_step' && typeof route.step === 'string' && route.step &&
     Array.isArray(route.items) && route.items.length && Array.isArray(route.requires) &&
     (route.operation === 'revise_question_evidence' && route.requires.includes('question_evidence') ||
       route.operation === 'replace_collection_evidence' && route.requires.includes('evidence')));
+  // In S4 a certified slot can need a new source before it has an item ID.
+  const source = completion?.source_replacement;
+  if (source?.tool === 'benchforge_pipeline_run' && source.binding === 'replay_deficient_step' &&
+      typeof source.step === 'string' && source.step && Array.isArray(source.requires) &&
+      source.requires.length === 1 && source.requires[0] === 'evidence' &&
+      !available.some(route => route.step === source.step)) {
+    available.push({...source, operation:'replace_collection_evidence', items:[]});
+  }
+  return available;
 }
 
 // A repair can arrive in item, allocation or validator order. Select once by

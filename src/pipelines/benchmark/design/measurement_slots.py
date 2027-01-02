@@ -184,7 +184,41 @@ def _source_slots(assignment, receipt, evidence):
     return {slot: rows[number] for number, slot in selected.items()}
 
 
-def scope_measurements(plan, state, tasks, bound_slots):
+def repair_reservations(assignment, parent, result, retained, *, for_accounting=False):
+    """Reconcile partial S4 admissions with the certified source allocation."""
+    links = dict(result.get('slot_reservations') or {})
+    for slot, link in (retained.get('slot_reservations') or {}).items():
+        if link.get('admitted'):
+            # A row number in a retained ledger cannot address the latest draft.
+            links[slot] = link if retained is result else {**link, 'record': None}
+    missing = result.get('shortfall') or {}
+    if not (for_accounting or result.get('repair_stalled')) or not missing or not assignment:
+        return links
+    receipt = parent.get('result') or {}
+    if result.get('accepted_collection') and result['accepted_collection'] != receipt.get('evidence'):
+        return links
+    # Template-level quotas can fail before S4 admits any draft. Infer a
+    # replacement only if every vacant slot has a unique certified counterpart.
+    rows = (receipt.get('measurement_feasibility') or {}).get('rows', ())
+    for tid, count in missing.items():
+        names = assignment.get(tid, ())
+        open_slots = {slot for slot in names if not links.get(slot, {}).get('admitted')}
+        if not open_slots or len(open_slots) > count or open_slots <= links.keys():
+            continue
+        evidence = {row.get('evidence_row_id') for row in rows if row.get('template_id') == tid}
+        if None in evidence or len(evidence) != len(names):
+            continue
+        certified = _source_slots(assignment, parent, evidence)
+        if certified.keys() != set(names) or any(
+                links[slot].get('evidence_row_id') != row['evidence_row_id']
+                for slot, row in certified.items() if slot in links):
+            continue
+        for slot in open_slots - links.keys():
+            links[slot] = dict(certified[slot], admitted=False)
+    return links
+
+
+def scope_measurements(plan, state, tasks, bound_slots, *, retained_inputs=None):
     """Project verified write and dependent recheck sets for the current repair."""
     assignments = shard_slots(plan)
     bindings = {}
@@ -213,9 +247,17 @@ def scope_measurements(plan, state, tasks, bound_slots):
         else:
             links = result.get('slot_reservations', {})
             source = arguments.get(step, {}).get('evidence')
-            if not links and isinstance(source, str) and source.startswith('$') and source.endswith('.evidence'):
+            if isinstance(source, str) and source.startswith('$') and source.endswith('.evidence'):
                 source_name = source.removeprefix('$').removesuffix('.evidence')
-                links = _source_slots(assignment, state.get('steps', {}).get(source_name, {}), evidence)
+                parent = state.get('steps', {}).get(source_name, {})
+                retained = (retained_inputs or {}).get(step, result)
+                links = repair_reservations(assignment, parent, result, retained)
+                if retained is not result and retained.get('shortfall'):
+                    missing = {tid: min(count, retained['shortfall'].get(tid, 0))
+                               for tid, count in missing.items() if retained['shortfall'].get(tid)}
+                    scope['missing'] = missing
+                if not links:
+                    links = _source_slots(assignment, parent, evidence)
         allowed = {name for tid, names in assignment.items() for name in names
                    if links.get(name, {}).get('template_id', tid) == tid}
         if receipt.get('state') == 'completed' and items:
@@ -238,24 +280,36 @@ def scope_measurements(plan, state, tasks, bound_slots):
                         selected.update(free)
             elif not (rows or evidence or items):
                 selected = allowed
+        if receipt.get('state') != 'completed':
+            selected = {name for name in selected if not links.get(name, {}).get('admitted')}
         if not selected:
             continue
         grouped = {links[name]['group_id'] for name in selected if links.get(name, {}).get('group_id')}
         if grouped:
             scope['groups'] = sorted(grouped)
         affected = selected | {name for name in allowed if links.get(name, {}).get('group_id') in grouped}
-        replacement = any(route['operation'] == 'replace_collection_evidence'
-                          for route in task.get('completion', {}).get('alternatives', ()))
+        replacement = task.get('source_replacement') or any(
+            route['operation'] == 'replace_collection_evidence'
+            for route in task.get('completion', {}).get('alternatives', ()))
         if task['operation'] == 'replace_collection_evidence' or replacement:
             changed = {links[name]['evidence_id'] for name in selected if links.get(name, {}).get('evidence_id')}
             affected.update(name for name in allowed if links.get(name, {}).get('evidence_id') in changed)
         scope['write_set'] = _slot_subset(assignment, selected)
         scope['recheck_set'] = _slot_subset(assignment, affected)
         scope['measurement_slots'] = scope['write_set']
-        if (task['operation'] == 'replace_collection_evidence' or replacement) and not evidence:
-            scope['evidence_rows'] = sorted({links[name]['evidence_row_id'] for name in selected
-                                             if links.get(name, {}).get('evidence_row_id')})
-        identities = sorted({links[name]['evidence_id'] for name in selected if links.get(name, {}).get('evidence_id')})
+        targets = [links[name] for name in selected if name in links]
+        if task['operation'] == 'replace_collection_evidence' or replacement:
+            # Diagnostics can quote mistaken row IDs. Only a checked slot link
+            # or a certified candidate for the entire deficit can authorize a write.
+            if links:
+                pinned = {row.get('evidence_row_id') for row in links.values() if row.get('admitted')}
+                for row in scope.get('candidate_sources', ()):
+                    tid = row['template_id']
+                    if len(scope['write_set'].get(tid, ())) == missing.get(tid):
+                        targets.append(row)
+                targets = [row for row in targets if row.get('evidence_row_id') not in pinned]
+                scope['evidence_rows'] = sorted({row['evidence_row_id'] for row in targets if row.get('evidence_row_id')})
+        identities = sorted({row['evidence_id'] for row in targets if row.get('evidence_id')})
         if identities:
             scope['evidence_ids'] = identities
 

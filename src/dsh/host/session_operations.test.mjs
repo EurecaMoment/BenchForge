@@ -75,6 +75,12 @@ test('S5 review work stays eligible while streaming production awaits other shar
     assert.deepEqual(operations.qualityRunTarget({...view,stage}),{plan:'plan.json',run:'streaming-run'});
   for(const state of ['completed','paused','waiting_user','interrupted','needs_plan_revision'])
     assert.equal(operations.qualityRunTarget({...view,state}),null);
+  for (const stopReason of ['disposed','parent','user']) {
+    const pending = {...view,state:'interrupted',stage:'S5',stopReason,decision:{next_action:'await_receipt'}};
+    assert.deepEqual(operations.qualityRunTarget(pending),
+      stopReason==='user' ? null : {plan:view.plan,run:view.run});
+    assert.equal(operations.qualityRunTarget({...pending,decision:{next_action:'dispatch'}}),null);
+  }
   assert.equal(operations.qualityRunTarget({...view,serviceBlock:{tool:'pipeline_run'}}),null);
   assert.equal(operations.qualityRunTarget(view,{stage:'S5',state:'waiting_user'}),null);
 });

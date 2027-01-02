@@ -51,7 +51,8 @@ def probe_measurement_source(record, template, base, receipt, admission):
     """Probe only necessary source facts. Examples never select a final query or certify its answer."""
     from capabilities.dataset_authoring.fixed_geometry import PROGRAMS
     from capabilities.dataset_authoring.fixed_native import Capture
-    from capabilities.dataset_authoring.measurement_roles import solid_box_targets
+    from capabilities.dataset_authoring.native_primitives import solid_box_targets
+    from capabilities.dataset_authoring.stock_native_markers import PROGRAMS as marker_programs, _views
     from capabilities.dataset_authoring.stock_metric_spans import SPAN_SOURCE_DOMAINS, span_view_targets
     from capabilities.dataset_authoring.stock_object_views import match_objects, matching_view_pair
     from capabilities.dataset_authoring.stock_scene_variants import intersection_views, projected_intersection
@@ -66,7 +67,7 @@ def probe_measurement_source(record, template, base, receipt, admission):
     solver = PROGRAMS.get(program)
     roles = measurement_roles(template)
     boxes = roles.get('solid_box_roles')
-    if not boxes and program not in SPAN_SOURCE_DOMAINS and solver is not match_objects:
+    if not boxes and program not in SPAN_SOURCE_DOMAINS and solver is not match_objects and program not in marker_programs:
         return set()
     capture = Capture(record, base, receipt)
     options = {}
@@ -75,7 +76,11 @@ def probe_measurement_source(record, template, base, receipt, admission):
         options['target_ids'] = available[:8]
         if admission is not None:
             admission['eligible_target_ids'] = available
-    if program in SPAN_SOURCE_DOMAINS:
+    if program in marker_programs and capture.media:
+        indices = list(range(len(capture.media)))
+        _views(capture, indices)
+        options['view_indices'] = indices
+    elif program in SPAN_SOURCE_DOMAINS:
         options['target_ids'] = span_view_targets(capture, program)
     elif solver in (compare_visibility, surface_count) and capture.media:
         parameters = record.get('parameters') or {}
@@ -157,6 +162,10 @@ def measurement_feasibility(record, requirements, *, replayed, query_revision=No
     missing_parameters = [key for key in requirements['parameters'] if parameters.get(key) in (None, '')]
     required_roles = set(requirements.get('public_inputs', {}).get('required_roles', ()))
     missing_roles = _missing_roles(record, required_roles) if required_roles else []
+    minimum = requirements.get('minimum_views', 1)
+    media = record.get('media') or []
+    if minimum > 1:
+        options = {'media_indices': list(range(len(media))), **(options or {})}
     pending = []
     if query_revision:
         pending.append('revise_query')
@@ -164,6 +173,8 @@ def measurement_feasibility(record, requirements, *, replayed, query_revision=No
         pending.append('bind_parameters')
     if missing_roles:
         pending.append('bind_public_inputs')
+    if len(media) < minimum and minimum > 1:
+        pending.append('bind_or_capture_required_views')
     if not replayed:
         pending.append('verify_oracle')
     return {'status': 'pending' if pending else 'ready', 'pending': pending,

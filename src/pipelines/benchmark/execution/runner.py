@@ -44,7 +44,7 @@ from service_access.provider_errors import GatewayUnavailable, ResourceWait
 from pipelines.benchmark.execution.documents import RunDocuments
 from pipelines.benchmark.execution.s4_revisions import frozen_repair_bindings, stage_revisions, verify_revision
 from pipelines.benchmark.design.production_steps import validate_production_steps
-from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS, STAGES, stage_of
+from capabilities.benchmark_design.stages import COLLECTION_OPERATIONS, STAGES, awaits_job, stage_of
 from capabilities.task_catalog.allocation import counts_for
 from pipelines.benchmark.design.production_allocation import step_allocations
 from storage.operation_outputs import operation_workspace, logical_path, physical_path, logical_value, publish_current, persistent_outputs
@@ -1724,7 +1724,8 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
             if requirement and not (reused_candidate or empty_collection or controls_changed):
                 from pipelines.benchmark.execution.decision_policy import track_repair_progress
 
-                track_repair_progress(state, step, result, submission=repair_submission, workspace=args['_workspace'])
+                track_repair_progress(state, step, result, submission=repair_submission,
+                                      workspace=args['_workspace'], plan=plan, documents=documents)
             if environment.get('_bind_production_items') and (recovery := scoped_step_tasks(
                     step, result, plan, state, documents)):
                 result = {**result, 'recovery_tasks': recovery,
@@ -1785,7 +1786,7 @@ def _run_locked_impl(args, directory, config, client, workers, shard_parallelism
                     deferred[step['id']] = {**result, 'stage': result.get('stage') or stage_of(step)}
                     continue
                 return reply
-            if step.get('await_terminal'):
+            if awaits_job(step):
                 lifecycle = result.get('state')
                 if lifecycle in ('FAILED_FINAL', 'CANCELED'):
                     raise RuntimeError('Upstream scene lifecycle failed: '+str(result))

@@ -1,10 +1,16 @@
 """Bind authoritative operands to their solver, public wording and answer vocabulary."""
+import math
 import re
 
-from capabilities.dataset_authoring.evidence_dependency import ParameterError
+from capabilities.dataset_authoring.evidence_dependency import ParameterError, PublicInputGap
 from capabilities.dataset_authoring.measurement_inputs import check_operands, check_view_index
-from capabilities.task_catalog.measurement_roles import DISTANCE_PROGRAMS, WORLD_DIRECTION
+from capabilities.task_catalog.measurement_roles import (
+    DISTANCE_PROGRAMS, METRIC_BOX_PROGRAMS, SOLID_VOLUME_PROGRAM, WORLD_DIRECTION,
+)
 from capabilities.task_catalog.observation_contracts import execution_template_id
+
+
+METRIC_INPUT_POLICY = 'benchforge.public-metric-input/v2'
 
 
 # These predicates are part of the measurement, including when a wording
@@ -193,38 +199,6 @@ def validate_parameters(template, parameters):
                 raise ParameterError('scene', f'Calibrated support removal requires a beam and physics: {error}') from error
 
 
-def solid_box_targets(capture, roles, parameters):
-    """Confirm the geometry domain using the same primitive test as the native program."""
-    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
-    from capabilities.dataset_authoring.fixed_native import entity
-    from capabilities.dataset_authoring.native_primitives import axis_aligned_solid_box
-
-    entities = capture.entities()
-    required = len(roles)
-    available = []
-    for identifier in entities:
-        try:
-            axis_aligned_solid_box(entity(entities, identifier))
-        except (ValueError, KeyError, TypeError, IndexError):
-            continue
-        available.append(identifier)
-    if len(available) < required:
-        raise EvidenceDependencyError(
-            f'Need {required} world-axis-aligned solid box primitives. Choose a compatible scene or '
-            'measure another property within the contract.', 'native_entity_geometry',
-            geometry='world_axis_aligned_box', required=required, available=len(available))
-    for key in roles:
-        supplied = parameters.get(key)
-        if isinstance(supplied, dict):
-            supplied = supplied.get('id')
-        if supplied is not None and supplied not in available:
-            raise ParameterError(key, 'Select a measured solid box from: ' + ', '.join(available[:12]),
-                                 candidates=available[:12], actual=supplied)
-    if required == 2 and 'A' in parameters and parameters['A'] == parameters.get('B'):
-        raise ParameterError('B', 'Use two distinct solid boxes.')
-    return available
-
-
 def camera_index(anchor):
     if not isinstance(anchor, dict):
         return None
@@ -299,7 +273,108 @@ def _ordered_relation(template, parameters, presentation):
                          '(direction from B to A), or swap the parameters and replay the source.')
 
 
+_CORNER = r'[(\[]([^)\]]+)[)\]]'
+_BOX_BOUNDS = re.compile(
+    rf'\b([AB])\b(?:(?!\b[AB]\b)[^=\n]){{0,100}}?(?:\bmin(?:imum)?|\blower|最小)\s*[:=]?\s*{_CORNER}'
+    rf'\s*[,;]?\s*(?:max(?:imum)?|upper|最大)\s*[:=]?\s*{_CORNER}', re.I)
+_METRE = re.compile(r'\b(?:m|metres?|meters?)\b|(?<![厘毫千])米', re.I)
+_MILLIMETRE = re.compile(r'\b(?:mm|millimetres?|millimeters?)\b|毫米', re.I)
+_CENTIMETRE = re.compile(r'\b(?:cm|centimetres?|centimeters?)\b|厘米', re.I)
+
+
+def _metric_units(text):
+    return {unit for unit, pattern in (('m', _METRE), ('mm', _MILLIMETRE), ('cm', _CENTIMETRE))
+            if pattern.search(text)}
+
+
+def _public_boxes(presentation):
+    """Check authored public inputs independently of the private scene and parameter bindings."""
+    boxes = {}
+    import unicodedata
+
+    lines = [presentation.get('stem', ''), *presentation.get('context', ()), *presentation.get('conditions', ())]
+    text = unicodedata.normalize('NFKC', '\n'.join(lines))
+    units = _metric_units(text)
+    if 'm' not in units:
+        return boxes
+    for match in _BOX_BOUNDS.finditer(text):
+        local_units = _metric_units(match[0])
+        if local_units - {'m'}:
+            raise ValueError('Declare public world bounds in metres.')
+        if not local_units and len(units) != 1:
+            continue
+        role = match[1].upper()
+        try:
+            lower, upper = (tuple(float(x) for x in vector.split(',')) for vector in match.groups()[1:])
+        except ValueError as error:
+            raise ValueError('Each public box needs two numeric XYZ coordinates in metres.') from error
+        if (len(lower) != 3 or len(upper) != 3 or not all(map(math.isfinite, lower + upper))
+                or any(lo >= hi for lo, hi in zip(lower, upper))):
+            raise ValueError('Each public box needs finite XYZ bounds with positive extent on every axis.')
+        if role in boxes and boxes[role] != (lower, upper):
+            raise ValueError(f'Conflicting public box bounds for entity {role}.')
+        boxes[role] = (lower, upper)
+    return boxes
+
+
+def _metric_box_program(template):
+    """Use the executable predicate; a projection counterexample has its own multiview contract."""
+    if 'operator_program' in template or 'world_program' in template:
+        return None
+    program = execution_template_id(template) if 'id' in template else template.get('template_id')
+    return program if program in METRIC_BOX_PROGRAMS else None
+
+
+def exact_contact(template):
+    return _metric_box_program(template) is not None
+
+
+def contact_needs_review(template, presentation):
+    # Calibrated observations may still occlude the contact surface.
+    return exact_contact(template) and len(_public_boxes(presentation)) < 2
+
+
+def _public_box_relation(program, presentation):
+    boxes = _public_boxes(presentation)
+    if len(boxes) != 2:
+        return None
+    from capabilities.dataset_authoring.native_primitives import _surface_overlap
+
+    overlaps = _surface_overlap(boxes['A'], boxes['B'])
+    if program == SOLID_VOLUME_PROGRAM:
+        # Match cuboid_overlap, where shared faces and edges have zero volume.
+        return {'value': bool(min(overlaps) > 1e-9)}
+    if any(0 < abs(value) < 1e-6 for value in overlaps):
+        raise ValueError('Public box bounds lie in the contact exclusion band. Check coordinate precision.')
+    overlap = min(overlaps)
+    if overlap < 0:
+        return {'label': 'separated'}
+    return {'label': 'boundary-touching' if overlap == 0 else 'volume-intersecting'}
+
+
+def _check_public_contact(program, presentation, answer):
+    relation = _public_box_relation(program, presentation)
+    if relation is not None:
+        if relation != answer:
+            raise ValueError('The public box bounds contradict the measured contact relation.')
+        return
+    # Count only typed observations sent to the solver. A camera card with a
+    # single RGB projection cannot determine the hidden extent of a solid.
+    refs = presentation.get('observation_inputs', ())
+    representations = {'calibration': 'public_json', 'depth': 'image'}
+    roles = {ref['role'] for ref in refs if ref.get('role') in representations
+             and ref.get('representation') == representations[ref['role']]}
+    missing = {'depth', 'calibration'} - roles
+    if missing:
+        raise PublicInputGap(
+            missing, 'Exact 3D contact or overlap needs public metric geometry. Supply both world-axis-aligned '
+            'boxes in the public question, e.g. "Entity A/B (metres, XYZ): min = (...), max = (...)" '
+            'or bind the missing calibrated depth inputs')
+
+
 def validate_public_roles(template, parameters, presentation, answer=None):
+    if answer is not None and (program := _metric_box_program(template)):
+        _check_public_contact(program, presentation, answer)
     if 'id' not in template:
         return
     _check_public_ids(template, parameters or {}, presentation, answer)

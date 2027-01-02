@@ -144,14 +144,25 @@ def _certified_parameter_inputs(template, record, base, receipt, binding):
     return {'inputs': inputs} if inputs is not None else None
 
 
+def checked_derivation(origin):
+    """Check author input before reading recipe fields or filling missing defaults."""
+    if not isinstance(origin, dict):
+        raise NativeInputError('provenance must be an object')
+    derivation = origin.get('derivation')
+    if derivation is not None and not isinstance(derivation, dict):
+        raise NativeInputError('provenance.derivation must be an object. Supply the replay recipe '
+                               'or omit it when the certified source can derive the inputs.')
+    return derivation
+
+
 def fill_certified_derivation_source(record, template, receipt, base=None):
     """Resolve the declared program against the accepted scene source."""
-    origin = record['provenance']
+    origin = record.get('provenance')
+    derivation = checked_derivation(origin)
     binding = template_program_binding(template)
     if not binding:
         return
     record.setdefault('oracle_version', binding)
-    derivation = origin.get('derivation')
     if base is not None and record['oracle_version'] == binding and (
             derivation is None or derivation.get('oracle', binding) == binding):
         # Preserve explicit input selectors. Only fill a missing recipe.
@@ -224,6 +235,8 @@ def _replay_episode(record, template, receipt):
 
 def prepare_certified_answer(record, template, base, receipt):
     """Use the registered oracle when the author supplies no separate answer file."""
+    if 'provenance' in record:
+        checked_derivation(record['provenance'])
     if template.get('world_program'):
         return record.get('derive_answer') is True and 'answer_selector' not in record
     if execution_template_id(template) == 'C47-T01':
@@ -368,14 +381,10 @@ def validate_source_binding(template, record, base, receipt, answer, *, require_
     inputs to the public problem or to evidence accepted by the scene service.
     """
     validate_parameters(template, record.get('parameters'))
-    provenance = record.get('provenance') or {}
+    provenance = record.get('provenance')
+    derivation = checked_derivation(provenance) or {}
     source = Path(provenance['path'])
     source = source.resolve() if source.is_absolute() else (Path(base) / source).resolve()
-    derivation = provenance.get('derivation')
-    if derivation is None:
-        derivation = {}
-    elif not isinstance(derivation, dict):
-        raise NativeInputError('provenance.derivation must be an object')
     if template.get('world_program'):
         from capabilities.dataset_authoring.world_program import verify_world_observation
         from capabilities.dataset_authoring.world_replay import world_answer

@@ -30,8 +30,13 @@ ENGLISH_PRODUCTION_NOTES = re.compile(
     r'(?:depth )?(?:gap|difference) is (?:far|much) (?:larger|greater) than)\b', re.I)
 CAPTION_PROVENANCE = re.compile(r'\baccepted\s+(?P<scene>scene)\b', re.I)
 ANSWER_DISCLOSURE = re.compile(
-    f'(?:correct\\s+answer\\s*(?:is|:)|the\\s+answer\\s+is|(?:{historic.correct}|{historic.reference}|{historic.standard}|{historic.this_question}){historic.answer}\\s*(?:{historic.is_verb}|{historic.is_value}|{historic.colon}|:)|(?:{historic.answer}|{historic.correct_option})\\s*[:{historic.colon}])',
-    re.I)
+    r'\b(?:correct\s+(?:answer|choice|option)|the\s+answer)\s+is\b'
+    r'|\bcorrect\s+answer\s*[:=]'
+    # A bare answer heading can also introduce a placeholder or list of allowed responses.
+    r'|\b(?:correct\s+(?:choice|option)|answer)\s*[:=]\s*[\w+-]+(?:\.\d+)?(?=\s*(?:[.!?](?:\s|$)|$))'
+    rf'|(?:{historic.correct}|{historic.reference}|{historic.standard}|{historic.this_question}){historic.answer}\s*(?:{historic.is_verb}|{historic.is_value}|{historic.colon}|:)'
+    rf'|(?:{historic.answer}|{historic.correct_option})\s*[:{historic.colon}]',
+    re.I | re.M)
 DIFFICULTY_DIMENSIONS = {
     'evidence_integration': 'Combine public observations, states, or temporal evidence that are individually insufficient to answer.',
     'cross_view': 'Identify the same entity or part across camera views, utilizing spatial information from each view.',
@@ -522,18 +527,50 @@ def validate_spec(spec, parameters, media_count, assets=()):
     return presentation
 
 
-# Construct built-in question statements using reviewed public parameters and marked media.
-def validate_public_metadata(value):
+_PRIVATE_FIELDS = {
+    'answer', 'answers', 'answerkey', 'answerselector', 'benchmarkanswer', 'benchforgederivedanswer',
+    'correctanswer', 'correctchoice', 'correctchoiceid', 'correctindex', 'correctoption', 'correctoptionid',
+    'isgold', 'iscorrect', 'groundtruth', 'gold', 'goldanswer', 'referenceanswer', 'solution',
+    'oracle', 'oracledetail', 'authority', 'verifierprivate', 'private', 'privateinformation',
+    'hiddeninformation', 'hiddenanswer', 'hiddenstate', 'hidden', 'privateanswer', 'privateanswers',
+    'correctanswerindex', 'correctchoiceindex', 'correctoptionindex', 'correctanswerid',
+    'objectsgt', 'objectgt', 'pointworld', 'settledcenterm', 'sizexyzm', 'worldtransform',
+}
+
+
+class PublicMetadataError(ValueError):
+    def __init__(self, field, detail):
+        self.field = field
+        super().__init__(f'Public {field} {detail}')
+
+
+def validate_public_metadata(value, *, field='metadata', forbidden=()):
+    """Use the same private-field boundary for declarations, attachments and release."""
     if isinstance(value, dict):
         for key, child in value.items():
-            if str(key).casefold() in {'answer', 'answers', 'ground_truth', 'oracle', 'authority', 'gold', 'correct_answer'}:
-                raise ValueError('Public metadata contains private answer fields')
-            validate_public_metadata(child)
+            name = str(key).casefold()
+            if name in forbidden or re.sub('[^a-z0-9]', '', name) in _PRIVATE_FIELDS:
+                raise PublicMetadataError(field, 'contains private answer or object-truth fields. '
+                                          'Keep answers and hidden information in the authority source.')
+            validate_public_metadata(child, field=field, forbidden=forbidden)
     elif isinstance(value, (list, tuple)):
         for child in value:
-            validate_public_metadata(child)
+            validate_public_metadata(child, field=field, forbidden=forbidden)
     elif isinstance(value, str) and ANSWER_DISCLOSURE.search(value):
-        raise ValueError('Public metadata contains a direct answer disclosure')
+        raise PublicMetadataError(field, 'contains a direct answer disclosure')
+
+
+def public_information(value):
+    """A template policy may describe both audiences. Publish only its student declarations."""
+    if isinstance(value, dict) and 'model_visible' in value and 'verifier_private' in value:
+        value = {key: item for key, item in value.items() if key != 'verifier_private'}
+    validate_public_metadata(value, field='provided_information')
+    return value
+
+
+def validate_public_declarations(row):
+    for key in ('provided_information', 'reference_frame', 'history_access_mode'):
+        validate_public_metadata(row.get(key), field=key)
 
 
 

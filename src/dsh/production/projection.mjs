@@ -18,6 +18,7 @@ export const ProductionView = z.object({
   workspace:z.string(), plan:z.string(), run:z.string(), state:z.string(), stage:z.string(),
   sceneProgress:z.object({accepted:z.number().int().nonnegative(),total:z.number().int().nonnegative()}).optional(),
   repairProgress:z.string().optional(), trajectoryProgress:z.number().optional(),
+  planCorrection:z.object({seq:z.number(),issue:z.string(),source:z.string().optional()}).optional(),
   evidenceWork:z.object({
     target_items:z.number().int().positive(), allow_new_scenes:z.boolean(),
     selection_version:z.number().nullable().optional(),
@@ -25,6 +26,7 @@ export const ProductionView = z.object({
     actions:z.array(z.object({tool:z.string(),operation:z.string(),arguments:z.record(z.string(),z.unknown())})),
   }).optional(),
   productionStartedAt:z.number().optional(),
+  awaitingFirstDecision:z.boolean().optional(),
   releasedAt:z.number().optional(),
   productionProgress:z.object({at:z.number(), counts:z.array(z.number())}).optional(),
   decision:z.object({state_rev:z.number(),contract_rev:z.number().int().optional(),next_action:z.string().nullable(),due_at:z.string().nullable(),
@@ -59,9 +61,11 @@ const State = z.object({...ProgressState.shape,subagent:z.boolean().optional(),v
   requestSettings:z.object({execution_mode:z.enum(['production','exploration']),
     quantity_contract:z.enum(['exact','minimum','best_effort']), target_items:z.number().int().positive().optional()}).optional(),
   completedSeq:z.number().int().optional(),
+  planAttempts:z.number().int().nonnegative().optional(),
   recoveryRounds:z.object({key:z.string(),submitted:z.boolean(),count:z.number(),
     sequence:z.number().optional(),
-    claims:z.record(z.string(),z.object({issued:z.number(),round:z.number(),at:z.number()})).optional(),
+    claims:z.record(z.string(),z.object({issued:z.number(),round:z.number(),at:z.number(),
+      offered:z.array(z.string()).optional()})).optional(),
     attempts:z.record(z.string(),z.number()).optional(),seen:z.array(z.string()).optional()}).optional(),
   lastResponse:z.object({seq:z.number(),visible:z.boolean()}),
   calls:z.record(z.string(), z.object({name:z.string(), workspace:z.string(), plan:z.string(), scene:z.string(), seq:z.number(), recovery:z.object({key:z.string(),ids:z.array(z.string())}).optional()}))});
@@ -165,7 +169,7 @@ function settleSubmission(state, match, message) {
 }
 
 export const productionProjection = {
-  key:PRODUCTION_PROJECTION, stateVersion:40, stateSchema:State,
+  key:PRODUCTION_PROJECTION, stateVersion:41, stateSchema:State,
   /** Initialize an empty production state from the session header, setting up tool tracking, notification, and stage progress fields. */
   init:header => ({subagent:header.origin==='subagent',calls:{},planReview:null,progressNotice:null,errorTool:'',errorCallSeq:0,retainedProgress:{},trajectoryCheckpoints:{},notices:[],interruption:'',interruptionSeq:0,lastResponse:{seq:-1,visible:false},view:{revision:0,active:false,running:false,turn:0,workflowTurn:0,startedAt:0,lastTextAt:0,lastTextSeq:-1,
     lastEventAt:0,lastTool:'',tools:0,shells:0,models:[],workspace:header.cwd || '',plan:'',run:'',state:'idle',stage:'',
@@ -189,23 +193,32 @@ export const productionProjection = {
       // user controls until a new pipeline receipt updates the execution state.
       const resumeProduction = view.active && view.plan &&
         view.state === 'interrupted' && view.stopReason === 'disposed';
+      const resumeDraft = view.planCorrection && !view.run && !view.review && !view.serviceBlock &&
+        view.state==='interrupted' && ['disposed','parent'].includes(view.stopReason);
       const resumedState = ['waiting_user','paused','needs_input','check_failed','superseded']
         .includes(view.review?.state) ? view.review.state : 'running';
       return patch({...state,interruption:'',interruptionSeq:0,lastResponse:{seq:-1,visible:false}},event,
         {running:true,stopReason:'',turn:event.data.turn,startedAt:event.time,lastTextAt:event.time,
           lastTextSeq:-1,delivered:view.state==='completed' && view.delivered,
-          ...(resumeProduction ? {state:resumedState,workflowTurn:event.data.turn} : {})});
+          ...(resumeProduction ? {state:resumedState,workflowTurn:event.data.turn} : {}),
+          ...(resumeDraft ? {state:'needs_plan_revision',workflowTurn:event.data.turn} : {})});
     }
     if(event.type === 'turn/end') {
       const reason=event.data.reason;
+      const gatewayBusy = reason?.kind === 'error' &&
+        (['RATE_LIMIT','TRANSPORT'].includes(reason.error?.code) ||
+          reason.error?.code === 'SERVER' && /^(?:429|502|503|504)\b/.test(reason.error.message || '')) &&
+        view.active && state.requestSeq !== undefined &&
+        (!view.run && view.stage === 'S1' || view.state === 'completed' && state.requestSeq > state.completedSeq);
       const gate=reviewChanges(view,{review:view.review}).state;
       const status=reason?.kind==='aborted' ? 'interrupted' :
         ['waiting_user','paused','needs_input','check_failed'].includes(gate) ? gate :
         ['waiting','waiting_user','paused','needs_input','check_failed','needs_evidence','needs_plan_revision','blocked','failed'].includes(view.state)
           ? view.state : reason?.kind==='completed' && view.pendingCaptures.length ? 'waiting_capture' : 'incomplete';
       return patch({...state,...(reason?.kind==='error'?{errorTool:''}:{}),interruption:reason?.reason?.kind || '',interruptionSeq:event.seq},event,{running:false,
-        stopReason:reason?.kind==='completed'?'':reason?.reason?.reason || reason?.reason?.kind || reason?.kind || '',
-        ...(reason?.kind==='error' && view.state!=='completed'?{error:reason.error?.message || 'Production turn failed'}:{}),
+        stopReason:gatewayBusy ? 'gateway_busy' :
+          reason?.kind==='completed'?'':reason?.reason?.reason || reason?.reason?.kind || reason?.kind || '',
+        ...(reason?.kind==='error' && view.state!=='completed'?{error:view.serviceBlock?.reason || view.planCorrection?.issue || reason.error?.message || 'Production turn failed'}:{}),
         ...(view.state!=='completed' && (reason?.kind==='aborted' || view.active && view.workflowTurn===view.turn) ? {state:status} : {})});
     }
     if (event.type === 'user/message' && event.data.source?.kind === 'dsh/output-limit-continue' && view.active)
@@ -214,7 +227,7 @@ export const productionProjection = {
       const {requestAction: _priorAction, requestSeq: _priorSeq, requestSettings: _priorSettings, ...rest} = state;
       const requestAction = isNewProductionRequest(event.data) ? 'new' : isAppendProductionRequest(event.data) ? 'append' : undefined;
       const requestSettings = productionRequestSettings(event.data);
-      return patch({...rest,errorTool:'',...(requestAction ? {requestAction, requestSeq:event.seq, requestSettings} : {})},event,{active:true,productionStartedAt:event.time,productionProgress:undefined,decision:undefined,evidenceWork:undefined,workflowTurn:view.turn,state:view.state==='completed'?'completed':view.plan?'running':'planning',stage:view.stage||'S1',error:'',serviceBlock:null,capture_budget:null});
+      return patch({...rest,errorTool:'',planAttempts:0,...(requestAction ? {requestAction, requestSeq:event.seq, requestSettings} : {})},event,{active:true,productionStartedAt:event.time,productionProgress:undefined,decision:undefined,awaitingFirstDecision:undefined,planCorrection:undefined,evidenceWork:undefined,workflowTurn:view.turn,state:view.state==='completed'?'completed':view.plan?'running':'planning',stage:view.stage||'S1',error:'',serviceBlock:null,capture_budget:null});
     }
     if(event.type === 'user/message' && event.data.source?.kind==='user') {
       const text=(event.data.content || []).filter(block=>block.type==='text').map(block=>block.text).join('\n').trim();
@@ -229,8 +242,17 @@ export const productionProjection = {
       'benchforge/production-continue','benchforge/s2-receipts'].includes(event.data.source?.kind)) {
       const keys=[event.data.source.noticeKey,...(event.data.source.noticeKeys || [])]
         .filter(key=>typeof key==='string' && !state.notices.includes(key));
-      if(view.state==='completed')return state;
+      if(view.state==='completed') {
+        const retry = event.data.source.newRequest && state.requestSeq > state.completedSeq &&
+          event.data.source.requestSeq === state.requestSeq;
+        if ((!event.data.source.completedDelivery && !retry) || !keys.length) return state;
+        return patch({...state,notices:[...state.notices,...new Set(keys)].slice(-128)},event,
+          retry ? {workflowTurn:view.turn} : {});
+      }
       const notice = event.data.source.noticeKey;
+      if (keys.includes(notice) && event.data.source.planCorrectionSeq===view.planCorrection?.seq &&
+          view.planCorrection && event.data.source.requestSeq===state.requestSeq)
+        state = {...state,planAttempts:(state.planAttempts ?? 0)+1};
       if (keys.includes(notice) && notice?.startsWith('["benchforge/recovery",')) {
         const key = notice.replace(/:recovery:\d+$/, '');
         const parts = parse(key);
@@ -244,9 +266,13 @@ export const productionProjection = {
             if (!entry.startsWith('["benchforge/recovery-handoff",')) continue;
             const claim = parse(entry);
             if (claim?.[1] !== key || !work.tasks.some(task=>recoveryAttemptKey(task)===claim[2])) continue;
-            const [, , id, round] = claim;
-            const issued = claims[id]?.round === round ? claims[id].issued + 1 : 1;
-            claims[id] = {issued,round,at:event.time};
+            const [, , id, round, , offers] = claim;
+            const previousClaim = claims[id]?.round === round ? claims[id] : null;
+            const offered = new Set(previousClaim?.offered);
+            if (Array.isArray(offers)) for (const value of offers)
+              if (typeof value === 'string') offered.add(value);
+            claims[id] = {issued:(previousClaim?.issued ?? 0)+1,round,at:event.time,
+              ...(offered.size && {offered:[...offered]})};
           }
           const sequence = Number(notice.match(/:recovery:(\d+)$/)?.[1] || 0);
           state = {...state, recoveryRounds:{key, submitted:false, count:previous?.count || 0,

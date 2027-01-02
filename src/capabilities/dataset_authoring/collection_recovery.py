@@ -286,6 +286,10 @@ def public_bindings(template, row):
 
 
 def prepare_parameters(template, row, *, authored_options=False):
+    if 'provenance' in row:
+        from capabilities.dataset_authoring.source_binding import checked_derivation
+
+        checked_derivation(row['provenance'])
     parameters = row.get('parameters', {})
     spec = row.get('question_spec')
     if not isinstance(parameters, dict) or not isinstance(spec, dict):

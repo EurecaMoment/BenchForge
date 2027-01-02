@@ -3,7 +3,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from capabilities.benchmark_design.stages import stage_of
+from capabilities.benchmark_design.stages import awaits_job, stage_of
 from pipelines.benchmark.execution.artifact_graph import binding_roots, evidence_refs
 from pipelines.benchmark.execution.control_versions import control_version
 from pipelines.benchmark.execution.decision_policy import dispatch_reason, reserve_attempt, settle_attempt
@@ -203,7 +203,7 @@ def _awaiting_review_receipts(result, workspace, finished_at, now):
 
 def requires_input_revision(step, result, attempts):
     """A rejected frozen submission needs new inputs, a live review may change independently."""
-    if step.get('await_terminal') or result.get('stage_review') or result.get('pending_runs'):
+    if awaits_job(step) or result.get('stage_review') or result.get('pending_runs'):
         return False
     if result.get('wait_for') not in (None, 'input_revision'):
         return False

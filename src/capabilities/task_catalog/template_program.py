@@ -469,8 +469,12 @@ def compile_program(program, parameters, answer_fields, *, interactive=False, ev
         steps[name], uses[name] = op.returns, refs
     result = program['result']
     if not isinstance(result, dict) or set(result) != set(answer_fields):
+        bound = set(result) if isinstance(result, dict) else set()
+        missing = sorted(set(answer_fields) - bound)
+        extra = sorted(map(str, bound - set(answer_fields)))
         raise ValueError(f'Program result must bind every declared answer field to a compatible step. '
-                         f'Expected fields and result types: {answer_fields}')
+                         f'Expected fields and result types: {answer_fields}. '
+                         f'program.result missing={missing}, unexpected={extra}. Available steps: {steps}')
     for field, ref in result.items():
         actual = steps.get(ref) if isinstance(ref, str) else None
         if actual is None or not _compatible(actual, answer_fields[field]):

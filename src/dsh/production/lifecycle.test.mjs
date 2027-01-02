@@ -275,6 +275,7 @@ test('automatic runner start becomes the first projected execution stage', ()=>{
     assert.equal(h.view().lastTool,expectedStage==='S3'?'benchforge_pipeline_run':'benchforge_pipeline_plan');
     assert.equal(h.view().state,expectedStage==='S3'?'needs_evidence':'planned');
     if (expectedStage!=='S3') continue;
+    assert.equal(h.view().awaitingFirstDecision,true);
     h.receipt('benchforge_stage_review',{review_id:2,stage:'S2',artifact:run+'/reviews/S2.json',
       state:'elapsed',deadline:500,continuation_mode:'automatic'});
     assert.equal(h.view().stage,'S3');
@@ -677,7 +678,7 @@ test('equivalent released plan repairs preserve collection progress after the ac
     productionProjection.stateSchema.parse(replayed);
     assert.deepEqual(replayed.view,after);
     assert.equal(replayed.planReview.review_id,1);assert.equal(replayed.planReview.revision,9);
-    assert.equal(productionProjection.stateVersion,40);
+    assert.equal(productionProjection.stateVersion,41);
   }
 });
 
@@ -1661,6 +1662,259 @@ test('a restored production summary omits cleared optional fields and retains ex
   assert.ok(Object.hasOwn(saved.view, 'decision'));
 });
 
+test('the first automatic runner receipt survives an immediate gateway failure',async t=>{
+  const h=harness(undefined,undefined,{readExecution:async()=>({source_plan:'/workspace/plan.json',
+    state:'needs_evidence',decision:{state_rev:2,contract_rev:1,next_action:'dispatch'}})});
+  const runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.event('turn/start',{turn:1});
+  const request=createWorkbenchState({}).productionRequest({mode:'new',objective:'Produce questions',count:4,capability:''});
+  const seq=h.event('user/message',{source:{kind:'user'},content:[{type:'text',text:request}]}).seq;
+  const plan='/workspace/plan.json',run='/workspace/pipeline_run';
+  const receipt={state:'planned',production_contract:'benchforge.production-stages/v1',plan,
+    review_revision:{kind:'new_task',user_request_seq:seq},stage_review:{review_id:1,stage:'S1',
+      artifact:plan,deadline:400,state:'elapsed',continuation_mode:'automatic'},
+    runner_start:{state:'needs_evidence',stage:'S3',run,resume:{plan,run}}};
+  h.event('tool/call',{name:'benchforge_pipeline_plan',callId:'auto',arguments:'{}'});
+  h.event('tool/result',{message:{toolCallId:'auto',content:[]},meta:{benchforgeReceipt:receipt}});
+  h.event('turn/end',{turn:1,reason:{kind:'error',error:{code:'SERVER',message:'503: busy'}}});
+  h.agent.status='idle';
+  await runtime.trackReceipt(h.agent);
+  await h.timers.shift().fn();
+  assert.equal(h.sent.length,1);
+  assert.match(h.sent[0].content[0].text,/pipeline_status.*pipeline_run/);
+});
+
+test('a deferred receipt, undelivered release and unchanged dispatch keep distinct retry semantics',async t=>{
+  for (const action of ['wait','released','dispatch']) {
+    const decision={schema:'benchforge.decision/v2',state_rev:5,contract_rev:1,next_action:'await_receipt',
+      due_at:null,certified:1,authored:1,delivered:0,target:1,issues:{},quantity_status:'satisfied'};
+    const receipt={schema:'benchforge.pipeline-state/v1',production_contract:'benchforge.production-stages/v1',
+      source_plan:'/workspace/plan.json',run:'/workspace/run',stage:'S5',
+      state:action==='wait'?'waiting':action==='released'?'completed':'needs_input',
+      decision:{...decision,state_rev:6,next_action:action,
+        due_at:action==='wait'?new Date(115000).toISOString():null,
+        release_status:action==='released'?'released':'pending'}};
+    const h=harness(undefined,undefined,{readExecution:async()=>receipt,maxStopRecoveries:2,
+      onRecoveryUnclaimed:()=>assert.fail('A notice is not a failed submission')});
+    const runtime=h.create();
+    t.after(()=>runtime.dispose());
+    h.plan();
+    h.receipt('benchforge_pipeline_run',{state:'needs_input',stage:'S5',run:receipt.run,decision});
+    h.agent.status='idle';
+    await runtime.trackReceipt(h.agent);
+    await h.timers.shift().fn();
+    h.event('user/message',h.agent.inbox.nextTurn.shift());
+    if (action==='released') {
+      h.event('turn/end',{reason:{kind:'error',error:{code:'SERVER',message:'503: busy'}}});
+      await h.timers.shift().fn();
+      assert.equal(h.sent.length,2);
+      h.event('user/message',h.agent.inbox.nextTurn.shift());
+    }
+    h.receipt('benchforge_pipeline_status',receipt);
+    if (action==='wait') {
+      await runtime.trackReceipt(h.agent);
+      runtime.resumeRecovery(h.agent);
+      assert.equal(h.timers.at(-1).ms,15000);
+      h.setTime(115000);
+      await h.timers.at(-1).fn();
+      assert.match(h.sent.at(-1).content[0].text,/Resume the same run/);
+    } else if (action==='dispatch') {
+      await h.timers.shift().fn();
+      h.event('user/message',h.agent.inbox.nextTurn.shift());
+      h.receipt('benchforge_pipeline_status',receipt);
+      await h.timers.shift().fn();
+      assert.equal(h.sent.length,2);
+      assert.equal(h.timers.length,1);
+    } else {
+      await h.timers.shift().fn();
+      assert.equal(h.view().state,'completed');
+      assert.equal(h.sent.length,2);
+      h.event('turn/end',{reason:{kind:'error',error:{code:'SERVER',message:'503: busy'}}});
+      runtime.resumeRecovery(h.agent);
+      assert.equal(h.sent.length,3);
+      assert.equal(h.sent.at(-1).source.completedDelivery,true);
+      h.event('user/message',h.agent.inbox.nextTurn.shift());
+      h.event('deliverables/presented',{files:['result.json']});
+      runtime.resumeRecovery(h.agent);
+      assert.equal(h.sent.length,3);
+    }
+  }
+});
+
+test('a deferred shard survives an evicted parent and is checked once at the deadline',async t=>{
+  const decision={schema:'benchforge.decision/v2',state_rev:8,contract_rev:1,next_action:'wait',
+    due_at:new Date(115000).toISOString(),certified:1,authored:0,delivered:0,target:2,issues:{},quantity_status:'unmet'};
+  const h=harness(undefined,undefined,{readExecution:async()=>({source_plan:'/workspace/plan.json',
+    state:'waiting',decision})});
+  const runtime=h.create();
+  h.plan();
+  h.receipt('benchforge_pipeline_run',{state:'waiting',checkpoint:'soft_timeout',stage:'S3',run:'/workspace/run',decision});
+  await runtime.stopping({agent:h.agent,turn:1});
+  assert.equal(h.records.get(h.agent.id).wake.at,115000);
+  assert.deepEqual(h.timers.map(timer=>timer.ms),[15000]);
+  await runtime.dispose();
+  h.timers.length=0;
+  h.agent.status='idle';
+  h.cold();
+  h.setTime(120000);
+  const restored=h.create();
+  t.after(()=>restored.dispose());
+  restored.start();
+  restored.start();
+  await h.fire();
+  assert.equal(h.restores(),1);
+  assert.equal(h.sent.length,1);
+  assert.match(h.sent[0].content[0].text,/Resume the same run/);
+  h.event('user/message',h.agent.inbox.nextTurn.shift());
+  restored.start();
+  await h.fire();
+  assert.equal(h.sent.length,1);
+});
+
+test('background review ownership transfers to the review timer only for timed or automatic gates',async t=>{
+  for (const continuation_mode of ['timed','automatic','manual']) {
+    const review={review_id:4,stage:'S5',artifact:'/workspace/run/reviews/S5.json',
+      deadline:150,state:'waiting_user',continuation_mode,revision:1};
+    const h=harness(undefined,undefined,{readExecution:async()=>({source_plan:'/workspace/plan.json',
+      state:'waiting_user',stage_review:review,decision:{state_rev:6,contract_rev:1,next_action:'waiting_user'}})});
+    const runtime=h.create();
+    t.after(()=>runtime.dispose());
+    h.plan();
+    h.receipt('benchforge_pipeline_run',{state:'needs_input',stage:'S5',run:'/workspace/run',
+      decision:{schema:'benchforge.decision/v2',state_rev:5,contract_rev:1,next_action:'await_receipt',
+        due_at:null,certified:1,authored:1,delivered:0,target:1,issues:{},quantity_status:'satisfied'}});
+    h.agent.status='idle';
+    h.setReview(review);
+    await runtime.trackReceipt(h.agent);
+    h.setTime(130000);
+    await h.timers.shift().fn();
+    assert.equal(h.sent.length,0);
+    if (continuation_mode==='manual') {
+      assert.equal(h.timers.length,0);
+      continue;
+    }
+    assert.equal(h.records.get(h.agent.id).review.review_id,4);
+    assert.equal(h.timers[0].ms,20000);
+    await runtime.trackReceipt(h.agent);
+    h.setTime(150000);
+    if (continuation_mode==='timed') {
+      await runtime.dispose();
+      h.timers.length=0;
+      h.cold();
+      const restored=h.create();
+      t.after(()=>restored.dispose());
+      restored.start();
+      await h.fire();
+      assert.equal(h.restores(),1);
+    } else await h.timers.shift().fn();
+    assert.equal(h.sent.length,1);
+    assert.match(h.sent[0].content[0].text,/S5 review returned elapsed.*pipeline_status/);
+  }
+});
+
+test('backend review completion wakes an idle or evicted owner once after restart',async t=>{
+  let next='await_receipt', reads=0;
+  const h=harness(undefined,undefined,{readExecution:async()=>{
+    reads++;
+    return {source_plan:'/workspace/plan.json',state:'needs_input',
+      decision:{state_rev:next==='repair'?8:5,next_action:next,contract_rev:1}};
+  }});
+  h.plan();
+  h.receipt('benchforge_pipeline_run',{state:'needs_input',stage:'S5',run:'/workspace/run',
+    decision:{schema:'benchforge.decision/v2',state_rev:5,contract_rev:1,next_action:'await_receipt',
+      due_at:null,certified:1,authored:1,delivered:0,target:1,issues:{},quantity_status:'satisfied'}});
+  const first=h.create();
+  await first.trackReceipt(h.agent);
+  await first.dispose();
+  h.timers.length=0;
+  h.cold();
+  h.agent.status='idle';
+  h.setTime(160000);
+  const restored=h.create();
+  t.after(()=>restored.dispose());
+  restored.start();
+  restored.start();
+  await h.fire();
+  assert.equal(h.restores(),1);
+  assert.equal(reads,1);
+  assert.equal(h.sent.length,0);
+  next='repair';
+  await h.timers.shift().fn();
+  assert.equal(h.sent.length,1);
+  assert.match(h.sent[0].content[0].text,/revision 8.*pipeline_status/);
+  await h.timers.shift().fn();
+  assert.equal(h.sent.length,1);
+  assert.equal(reads,2);
+  h.event('user/message',h.agent.inbox.nextTurn.shift());
+  h.receipt('benchforge_pipeline_status',{state:'completed',run:'/workspace/run',
+    decision:{...h.view().decision,state_rev:9,next_action:'released',release_status:'released'}});
+  await h.timers.shift().fn();
+  assert.equal(h.view().state,'completed');
+  assert.equal(h.sent.length,1);
+});
+
+test('a committed replacement dispatch survives an interrupted parent and honors cancellation',async t=>{
+  for (const reason of ['parent','user','paused','different-plan','different-contract','newer-local']) {
+    const pending=Promise.withResolvers();
+    let reads=0;
+    const h=harness(undefined,undefined,{readExecution:()=>{reads++;return pending.promise;}});
+    h.plan();
+    h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S4',run:'/workspace/run',
+      decision:{schema:'benchforge.decision/v2',state_rev:4,contract_rev:1,next_action:'dispatch_recovery',
+        due_at:null,certified:2,authored:0,delivered:0,target:2,issues:{},quantity_status:'unsatisfied'}});
+    const runtime=h.create();
+    t.after(()=>runtime.dispose());
+    await runtime.trackReceipt(h.agent);
+    h.event('turn/end',{turn:1,reason:{kind:'aborted',reason:{kind:reason==='user'?'user':'parent'}}});
+    h.agent.status='idle';
+    const timer=h.timers.shift().fn();
+    await new Promise(resolve=>setImmediate(resolve));
+    if (reason==='paused') h.records.get(h.agent.id).suspended=true;
+    if (reason==='newer-local') h.receipt('benchforge_pipeline_run',{state:'completed',run:'/workspace/run'});
+    pending.resolve({source_plan:reason==='different-plan'?'/workspace/other.json':'/workspace/plan.json',
+      state:'needs_evidence',decision:{state_rev:5,contract_rev:reason==='different-contract'?2:1,next_action:'dispatch'}});
+    await timer;
+    assert.equal(reads,reason==='user'?0:1,reason);
+    assert.equal(h.sent.length,reason==='parent'?1:0,reason);
+    if (reason==='parent') assert.match(h.sent[0].content[0].text,/existing bindings/);
+  }
+});
+
+test('unclaimed routes rotate authorized candidates across restarts without spending semantic attempts', async t=>{
+  const h=harness(undefined,undefined,{maxStopsWithoutProgress:1,maxStopRecoveries:2,canReassign:()=>true});
+  h.plan();
+  const actions=['A','B','C','D'].map(task_id=>({operation:'inspect_source',tool:'benchforge_scene_evidence',
+    arguments:{task_id,revision:0}}));
+  h.receipt('benchforge_pipeline_run',{state:'needs_evidence',stage:'S3',run:'/workspace/run',
+    decision:{schema:'benchforge.decision/v2',state_rev:4,contract_rev:1,next_action:'dispatch_recovery',
+      due_at:null,certified:0,authored:0,delivered:0,target:3,issues:{},quantity_status:'unmet',
+      recovery_work:{revision:1,progress:[0,0,0],tasks:[{
+        id:'gap',route_id:'collect-route',step:'collect',operation:'collect_evidence',target_step:'collect',checks:[],scope:{},
+        completion:{tool:'benchforge_pipeline_run',binding:'evidence_by_step',step:'collect',source_actions:actions},
+      }]}}});
+  h.agent.status='idle';
+  const first=h.create();
+  first.resumeRecovery(h.agent);
+  h.event('user/message',h.agent.inbox.nextTurn.shift());
+  first.resumeRecovery(h.agent);
+  await h.timers.shift().fn();
+  const offered=h.agent.inbox.nextTurn.shift();
+  assert.match(offered.content[0].text,/"task_id":"A".*"task_id":"B"/);
+  h.event('user/message',offered);
+  await first.dispose();
+  h.setTime(210000);
+  const restored=h.create();
+  t.after(()=>restored.dispose());
+  h.view().decision.recovery_work.tasks[0].completion.source_actions.reverse();
+  restored.resumeRecovery(h.agent);
+  await h.timers.shift().fn();
+  const next=h.agent.inbox.nextTurn.shift();
+  assert.match(next.content[0].text,/"task_id":"D".*"task_id":"C"/);
+  assert.doesNotMatch(next.content[0].text,/"task_id":"[AB]"/);
+  assert.match(next.content[0].text,/No matching submission/);
+});
+
 test('a drained S2 scene wait wakes only the idle owner of the same run and stays bounded', async () => {
   const h=harness(), runtime=h.create();
   h.event('turn/start',{turn:1});
@@ -2069,6 +2323,183 @@ test('a direct S3 replacement counts against the associated quality repair and p
   const next=h.agent.inbox.nextTurn.shift().content[0].text;
   assert.match(next,/right_source/);
   assert.doesNotMatch(next,/left_source/);
+});
+
+function planningDraft(options={}) {
+  const h=harness(undefined,undefined,{maxStopRecoveries:2,readExecution:()=>assert.fail('No run exists'),...options});
+  h.event('turn/start',{turn:1});
+  const request=createWorkbenchState({}).productionRequest({mode:'new',objective:'Produce questions',count:4,capability:''});
+  h.event('user/message',{source:{kind:'user'},content:[{type:'text',text:request}]});
+  h.reject=(text,name='benchforge_pipeline_plan')=>{
+    h.event('tool/call',{name,callId:'bad',arguments:'{}'});
+    h.event('tool/result',{message:{toolCallId:'bad',isError:true,content:[{type:'text',text}]}});
+  };
+  return h;
+}
+
+test('draft issues and evidence tasks survive unrelated reads, idle and a cold host',async t=>{
+  for(const supply of [false,true]){
+    const h=planningDraft();
+    const runtime=h.create();
+    h.receipt('benchforge_pipeline_plan',{state:'needs_plan_revision',issues:['Correct selected scenes'],
+      authoring_sources:{request_path:'/workspace/request.json'},...(supply && {evidence_work:{
+        schema:'benchforge.evidence-work/v1',target_items:4,allow_new_scenes:false,
+        tasks:[{template_id:'custom',required:4}],actions:[{tool:'benchforge_scene_evidence',
+          operation:'inspect_reserve',arguments:{task_id:'reserve',revision:2}}]}})});
+    h.reject('Read failed','benchforge_pipeline_catalog');
+    assert.equal(h.view().error,'Correct selected scenes');
+    h.event('assistant/message',{message:{content:[{type:'text',text:'Stopped at planning.'}]}});
+    await runtime.stopping({agent:h.agent,turn:1});
+    assert.equal(h.sent.length,0);
+    h.event('turn/end',{turn:1,reason:{kind:'completed'}});
+    h.agent.status='idle';
+    await runtime.trackReceipt(h.agent);
+    runtime.resumeRecovery(h.agent);
+    assert.equal(h.timers.length,1);
+    await runtime.dispose();
+    h.timers.length=0;
+    h.cold();
+    h.setTime(135000);
+    const restored=h.create();
+    t.after(()=>restored.dispose());
+    restored.start();
+    restored.start();
+    await h.fire();
+    assert.equal(h.sent.length,1);
+    const text=h.sent[0].content[0].text;
+    assert.match(text,/Correct selected scenes/);
+    assert.match(text,/target_items=4/);
+    assert.match(text,/request.json/);
+    if(supply) assert.match(text,/custom.*\n.*inspect_reserve/);
+    h.receipt('benchforge_pipeline_plan',{state:'validated'});
+    assert.equal(h.view().planCorrection,undefined);
+    const stale=await restored.preStep({agent:h.agent},async()=>({kind:'enter',messages:h.sent}));
+    assert.equal(stale.messages.length,0);
+  }
+});
+
+test('quota errors keep a bounded request budget across turns and independent model failures',async ()=>{
+  const h=planningDraft({maxStopRecoveries:1});
+  for(const [turn,status] of [[1,'error'],[2,'gateway'],[3,'completed']]){
+    const runtime=h.create();
+    if(turn>1){
+      h.agent.status='running';
+      h.event('turn/start',{turn});
+      h.event('user/message',h.agent.inbox.nextTurn.shift());
+    }
+    h.reject('Error: '+JSON.stringify({error:'Invalid quota in draft '+turn}));
+    h.reject('Unrelated failure','benchforge_scene_catalog');
+    h.event('turn/end',{turn,reason:status==='completed'?{kind:'completed'}:{kind:'error',
+      error:status==='gateway'?{code:'SERVER',message:'503: busy'}:{message:'no progress'}}});
+    h.agent.status='idle';
+    await runtime.trackReceipt(h.agent);
+    await h.timers.shift().fn();
+    if(turn===1) assert.match(h.sent[0].content[0].text,/Invalid quota in draft 1/);
+    if(turn===2) assert.match(h.sent[1].content[0].text,/capacity/);
+    assert.equal(h.sent.length,Math.min(2,turn));
+    await runtime.dispose();
+  }
+});
+
+test('only an unowned planning correction can wake the original parent',async t=>{
+  for(const stop of ['user','manual','permission','service','inbox']){
+    const h=planningDraft();
+    const runtime=h.create();
+    t.after(()=>runtime.dispose());
+    h.reject('Invalid instance quota');
+    if(stop==='permission') h.reject('Permission denied for quota file');
+    if(stop==='service') h.reject(JSON.stringify({error:'Invalid quota',repair_owner:'benchforge_service',retryable:false}));
+    if(stop==='manual') h.receipt('benchforge_stage_review',{state:'waiting_user',stage:'S1',
+      review_id:1,artifact:'/workspace/plan.json',deadline:400,continuation_mode:'manual'});
+    h.event('turn/end',{turn:1,reason:stop==='user'?{kind:'aborted',reason:{kind:'user'}}:{kind:'completed'}});
+    h.agent.status='idle';
+    if(stop==='inbox') h.agent.inbox.nextTurn.push({source:{kind:'user'}});
+    await runtime.trackReceipt(h.agent);
+    for (const timer of h.timers.splice(0)) await timer.fn();
+    assert.equal(h.sent.length,0,stop);
+  }
+});
+
+test('an earlier delivery cannot consume a later planning request after a gateway failure',async t=>{
+  const h=harness(undefined,undefined,{maxStopRecoveries:1,readExecution:()=>assert.fail('Old run must stay closed')});
+  const runtime=h.create();
+  t.after(()=>runtime.dispose());
+  h.plan();
+  h.receipt('benchforge_pipeline_run',{state:'completed',stage:'S5',run:'/workspace/previous'});
+  h.event('deliverables/presented',{files:['old.json']});
+  await runtime.observe(h.agent);
+  assert.equal(h.records.get(h.agent.id).suspensionReason,'completed');
+  h.event('turn/start',{turn:2});
+  const request=createWorkbenchState({}).productionRequest({mode:'new',objective:'Produce questions',count:4,capability:''});
+  const seq=h.event('user/message',{source:{kind:'user'},content:[{type:'text',text:request}]}).seq;
+  const failure={kind:'error',error:{code:'SERVER',message:'503: busy'}};
+  h.event('turn/end',{turn:2,reason:failure});
+  h.agent.status='idle';
+  await runtime.trackReceipt(h.agent);
+  assert.equal(h.records.get(h.agent.id).wake.requestSeq,seq);
+  await h.timers.shift().fn();
+  assert.equal(h.sent.length,1);
+  h.event('turn/start',{turn:3});
+  const input=h.agent.inbox.nextTurn.shift();
+  const step=await runtime.preStep({agent:h.agent},async()=>({kind:'enter',messages:[input]}));
+  assert.equal(step.messages[0].source.requestSeq,seq);
+  h.event('user/message',step.messages[0]);
+  h.event('turn/end',{turn:3,reason:failure});
+  await runtime.trackReceipt(h.agent);
+  await h.timers.shift().fn();
+  assert.equal(h.sent.length,1);
+  assert.equal(h.view().run,'/workspace/previous');
+});
+
+test('S1 gateway failure before run creation is recovered on restart with one bounded request identity', async t=>{
+  const errors = [];
+  const h = harness(undefined, undefined, {maxStopRecoveries:1, onError:error=>errors.push(error),
+    readExecution:()=>assert.fail('S1 has no execution to read')});
+  const original=h.create();
+  const request = createWorkbenchState({}).productionRequest({mode:'new',objective:'Produce the dataset', count:4,capability:''});
+  h.event('turn/start',{turn:1});
+  const row = h.event('user/message',{source:{kind:'user'},content:[{type:'text',text:request}]});
+  const fail = turn=>h.event('turn/end',{turn, reason:{kind:'error',error:{code:'SERVER',message:'503: busy'}}});
+  fail(1);
+  h.agent.status='idle';
+  await original.trackReceipt(h.agent);
+  assert.equal(h.records.get(h.agent.id).wake.requestSeq,row.seq);
+  assert.equal(h.timers.length,1);
+  assert.equal(h.timers[0].ms,30000);
+  await original.dispose();
+  h.cold();
+  h.setTime(130001);
+  const restored=h.create();
+  t.after(()=>restored.dispose());
+  restored.start();
+  await h.fire();
+  assert.equal(h.restores(),1);
+  assert.equal(h.sent.length,1);
+  h.event('turn/start',{turn:2});
+  h.event('user/message',h.agent.inbox.nextTurn.shift());
+  fail(2);
+  await restored.trackReceipt(h.agent);
+  await h.timers.at(-1).fn();
+  assert.equal(h.sent.length,1);
+  assert.match(errors.at(-1).message,/Gateway retries exhausted/);
+});
+
+test('S1 pre-run recovery rejects bad input and stale callbacks after a user stop', async t=>{
+  for (const status of [400,403,429,502,503,504]) {
+    const h = harness(undefined,undefined,{readExecution:()=>assert.fail()});
+    const runtime=h.create();
+    t.after(()=>runtime.dispose());
+    h.event('turn/start',{turn:1});
+    const request=createWorkbenchState({}).productionRequest({mode:'new',objective:'Produce the dataset',count:4,capability:''});
+    h.event('user/message',{source:{kind:'user'},content:[{type:'text',text:request}]});
+    h.event('turn/end',{turn:1,reason:{kind:'error',error:{code:'SERVER',message:status+': unavailable'}}});
+    h.agent.status='idle';
+    await runtime.trackReceipt(h.agent);
+    assert.equal(h.timers.length,status===400 || status===403 ? 0 : 1);
+    h.event('turn/end',{turn:1,reason:{kind:'aborted',reason:{kind:'user'}}});
+    for (const timer of h.timers) await timer.fn();
+    assert.equal(h.sent.length,0);
+  }
 });
 
 test('only net new production coverage renews the idle deadline', () => {

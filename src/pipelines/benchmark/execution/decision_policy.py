@@ -152,6 +152,8 @@ def _charge_package(previous, check, route):
     total = previous.get('total', 0) + 1
     repeated = previous.get('repeated', 0) + 1 if check == previous.get('check') else 1
     current = {'total': total, 'repeated': repeated, 'check': check}
+    if previous.get('upstream_offered'):
+        current['upstream_offered'] = True
     tried = previous.get('reroutes', [])
     if repeated >= 3 or total > 6 or tried:
         current['exhausted'] = route in tried or total > 7
@@ -228,10 +230,59 @@ def _package_attempts(state, step, result, previous, findings, route, submission
         return None
     blocked = {(item, check) for item, check, row in pending.values() if row.get('exhausted')}
     available = {(item, check) for item, check, row in pending.values() if not row.get('exhausted')}
+    result.pop('upstream_repairs', None)
     if blocked - available:
         result['exhausted_repairs'] = [list(pair) for pair in sorted(blocked - available)]
+    else:
+        result.pop('exhausted_repairs', None)
+    # Complete unrelated local work before replacing its upstream dependencies.
+    # An item ID alone cannot identify a source that is safe to invalidate.
+    if blocked and not available:
+        escalated = set()
+        for item, check, debt in pending.values():
+            target = by_item.get(item)
+            if not target or debt.get('upstream_offered'):
+                continue
+            _, link = target
+            if link.get('evidence_id') or link.get('evidence_row_id'):
+                escalated.add((item, check))
+                debt['upstream_offered'] = True
+        if escalated:
+            result['upstream_repairs'] = [list(pair) for pair in sorted(escalated)]
     stalled = all(row.get('reroutes') for _, _, row in pending.values())
-    return attempts, stalled, bool(available)
+    return attempts, stalled, bool(available or result.get('upstream_repairs'))
+
+
+def _quota_findings(plan, state, step, result, findings, documents):
+    """Charge aggregate rejections only to the certified, unfilled slot premises.
+
+    These addresses are for attempt accounting. Only the replay validator can
+    authorize edits to a frozen assignment.
+    """
+    from pipelines.benchmark.design.measurement_slots import repair_reservations, shard_slots
+    from pipelines.benchmark.execution.native_draft import retained_input
+
+    quotas = {row['template_id']: row for row in findings
+              if row.get('check') == 'instance_quota' and row.get('template_id')}
+    if not quotas or not plan or step['uses'] != 'templates.produce':
+        return
+    roots = binding_roots(step.get('arguments', {}).get('evidence'))
+    if len(roots) != 1:
+        return
+    parent = state['steps'].get(next(iter(roots)), {})
+    if parent.get('state') != 'completed':
+        return
+    assignment = shard_slots(plan).get(step['id'])
+    links = repair_reservations(assignment, parent, result, retained_input(result, documents),
+                                for_accounting=True)
+    proof = (parent.get('result') or {}).get('measurement_feasibility') or {}
+    certified = {(row.get('template_id'), row.get('evidence_row_id'), row['evidence_id'])
+                 for row in proof.get('rows', ()) if row.get('evidence_id') and row.get('evidence_row_id')}
+    for slot, link in links.items():
+        tid = link.get('template_id')
+        key = tid, link.get('evidence_row_id'), link.get('evidence_id')
+        if tid in quotas and not link.get('admitted') and key in certified:
+            yield dict(quotas[tid], slot_id=slot, evidence_id=link['evidence_id'])
 
 
 def _local_attempts(previous, findings, route):
@@ -243,21 +294,29 @@ def _local_attempts(previous, findings, route):
         record = row.get('record')
         if not (slot or row.get('evidence_id') or type(record) is int):
             continue
-        # Only fall back to a ledger position for an unbound row. A new
-        # certified observation is a legitimate change of premise.
-        identity = [row.get('template_id'), slot, evidence or record, route]
-        key = json.dumps(identity, sort_keys=True, separators=(',', ':'))
-        pending.setdefault(key, set()).add((str(row.get('check') or row.get('reason') or 'input'),
-                                            str(row.get('field') or '')))
+        # The obligation survives replacement. Keep the tried premises under it,
+        # so returning to an earlier observation cannot reset that route.
+        identity = [row.get('template_id'), slot, None if slot else evidence or record]
+        key = json.dumps(identity, separators=(',', ':'))
+        strategy = route
+        if slot:
+            strategy = row.get('owner_stage') or ('S3' if row.get('dependency') else 'S4')
+        premise = json.dumps([evidence, strategy], separators=(',', ':'))
+        pending.setdefault((key, premise), set()).add((str(row.get('check') or row.get('reason') or 'input'),
+                                                       str(row.get('field') or '')))
     if not pending:
         return None
     attempts = previous.get('obligations', {}).copy()
-    for key, failures in pending.items():
+    active = []
+    for (key, premise), failures in pending.items():
         checks = [list(pair) for pair in sorted(failures)]
-        last = attempts.get(key, {})
+        obligation = attempts.get(key, {})
+        routes = obligation.get('routes', {}).copy()
+        last = routes.get(premise, {})
         repeated = last.get('repeated', 0) if last.get('checks') == checks else 0
-        attempts[key] = {**last, 'checks': checks, 'repeated': repeated + 1, 'total': last.get('total', 0) + 1}
-    active = [attempts[key] for key in pending]
+        routes[premise] = {**last, 'checks': checks, 'repeated': repeated + 1, 'total': last.get('total', 0) + 1}
+        attempts[key] = {'routes': routes, 'total': obligation.get('total', 0) + 1}
+        active.append(routes[premise])
     stalled = all(row['repeated'] >= 3 or row['total'] > 6 for row in active)
     available = any(not row.get('rerouted') for row in active)
     if stalled:
@@ -266,9 +325,36 @@ def _local_attempts(previous, findings, route):
     return attempts, stalled, available
 
 
-def track_repair_progress(state, step, result, *, submission=None, workspace='.'):
+def _offer_source(plan, state, step, result, previous, entry):
+    """Bound route offers separately from evidence. Never mark a suggestion as tried."""
+    from pipelines.benchmark.design.evidence_work import source_frontier
+
+    if not plan or not plan.get('evidence_supply') or step['uses'] == 'data.package':
+        return
+    receipt = result
+    if step['uses'] == 'templates.produce':
+        sources = binding_roots(step.get('arguments', {}).get('evidence'))
+        if len(sources) != 1:
+            return
+        receipt = state['steps'].get(next(iter(sources)), {}).get('result') or {}
+    missing = result.get('shortfall')
+    if not isinstance(missing, dict) or not missing:
+        return
+    candidates, _, unused = source_frontier(plan, state, list(missing), receipt)
+    offered = list(previous.get('offered_sources', ()))
+    for row in candidates[:unused]:
+        key = [row['task_id'], row['revision']]
+        if key not in offered:
+            offered.append(key)
+            entry['next_source'] = {'task_id': key[0], 'revision': key[1]}
+            entry['reroute_available'] = True
+            break
+    entry['offered_sources'] = offered
+
+
+def track_repair_progress(state, step, result, *, submission=None, workspace='.', plan=None, documents=None):
     """Bound rejected revisions using durable gains from validator receipts."""
-    if step['uses'] not in ('collection.validate', 'templates.produce', 'data.package'):
+    if step['uses'] not in ('collection.validate', 'evidence.validate', 'templates.produce', 'data.package'):
         return
     name = step['id']
     history = state.setdefault('repair_attempts', {})
@@ -317,6 +403,7 @@ def track_repair_progress(state, step, result, *, submission=None, workspace='.'
         replay = revision if revision != previous.get('replay_revision') else None
         local = _package_attempts(state, step, result, previous, findings, route, submission or {}, workspace, replay)
     else:
+        findings.extend(_quota_findings(plan, state, step, result, findings, documents))
         local = _local_attempts(previous, findings, route)
     stalled = already_stalled or entry['repeated'] >= 3 or entry['without_gain'] >= 6
     if local:
@@ -331,8 +418,12 @@ def track_repair_progress(state, step, result, *, submission=None, workspace='.'
         entry['reroutes'] = [*tried, route] if entry['reroute_available'] else tried
     if not local and previous.get('obligations'):
         entry['obligations'] = previous['obligations']
+    if previous.get('offered_sources'):
+        entry['offered_sources'] = previous['offered_sources']
     if stalled:
-        summary = {k: v for k, v in entry.items() if k != 'obligations'}
+        _offer_source(plan, state, step, result, previous, entry)
+        summary = {k: v for k, v in entry.items() if k not in ('obligations', 'offered_sources')}
+        summary['outcome'] = 'alternative_available' if entry.get('reroute_available') else 'route_exhausted'
         result.update(repair_stalled=summary, wait_for='input_revision',
                       next='Automatic retries stopped without verified progress. Change the reported solver '
                            'fields or supply independent evidence before resuming this shard.')

@@ -5,6 +5,7 @@ import {automaticPreset} from '../production/permissions.mjs';
 import Schema from '@deepseek-ai/schemastery';
 import {createExecutionTuning} from '../workbench/sessions/execution_control.mjs';
 import {createSynthesisSessions} from '../workbench/sessions/synthesis.mjs';
+import {queryRunSnapshots} from '../workbench/projections/run_queries.mjs';
 import {defineDomain, domainTable} from '@deepseek-ai/dsh-storage-domain';
 import {createUserMessage} from '@deepseek-ai/dsh-llm';
 import {z} from 'zod';
@@ -56,6 +57,8 @@ const notices = defineDomain({name:'benchforge_production',version:1,tables:{ses
   sessionId:z.string(),workspace:z.string(),plan:z.string(),run:z.string(),revision:z.number(),
   key:z.string(),suspended:z.boolean(),suspensionReason:z.string().optional(),
   workflowState:z.string().optional(),waitState:z.string().optional(),
+  wake:z.object({stateRev:z.number().optional(),requestSeq:z.number().optional(),turn:z.number().optional(),
+    at:z.number(),startedAt:z.number()}).optional(),
   review:z.object({review_id:z.number(),stage:z.string(),artifact:z.string(),deadline:z.number(),state:z.string(),
     continuation_mode:z.enum(['timed','manual','automatic']).optional(),
     revision:z.number().int().nonnegative().optional()}).nullable(),
@@ -81,9 +84,12 @@ export function permitsProductionRecovery(saved,view,reason) {
 export function qualityRunTarget(view, review) {
   // A streaming run may report S2/S3/S4 as its earliest unfinished stage
   // while completed shards already have formal S5 review work.
+  const reconcilePending = ['disposed','parent'].includes(view.stopReason) &&
+    view.decision?.next_action === 'await_receipt' && !view.review;
   if (!view.active || exhaustedProductionRun(view, review) ||
       !['S2', 'S3', 'S4', 'S5'].includes(view.stage) || !view.plan || !view.run || view.serviceBlock ||
-      ['completed', 'paused', 'waiting_user', 'interrupted', 'needs_plan_revision'].includes(view.state) ||
+      ['completed', 'paused', 'waiting_user', 'needs_plan_revision'].includes(view.state) ||
+      view.state === 'interrupted' && !reconcilePending ||
       review?.stage === 'S5' && ['waiting_user', 'paused', 'superseded'].includes(review.state)) return null;
   return {plan: view.plan, run: view.run};
 }
@@ -166,6 +172,15 @@ export async function apply(ctx, config) {
     getEnvironmentValue: name => launchEnvironmentOf(ctx).get(name)?.value,
   });
   const production=createProductionLifecycle({projection,table,agents:ctx.agents,
+    readExecution:config.productionConfig ? async (agent, view, signal) => {
+      const scope=await ctx.get('benchforgeAccess').scopeForHeader(agent.session.header);
+      if (scope.session_id!==agent.id || scope.root_path!==agent.session.header.cwd ||
+          agent.session.header.origin==='subagent')
+        throw new ApiError('The execution belongs to the original production parent',403);
+      const rows=await queryRunSnapshots({productionConfig:config.productionConfig,productionPython:config.python},
+        {path:scope.root_path},{session_id:agent.id},[view.run],control.signal(agent.id,signal));
+      return rows.values().next().value?.state;
+    } : undefined,
     readReview: async (workspace, sessionId, reviewId, now, signal) => {
       const agent = ctx.agents.get(sessionId);
       if (!agent) return reviewReader.byId(workspace, sessionId, reviewId, now, signal);
@@ -652,6 +667,12 @@ export async function apply(ctx, config) {
       return;
     }
     if (dispatchPaused()) return;
+    if (event.type==='turn/end' || event.type==='tool/result' || event.type==='tool/ptc-dispatch') {
+      const view = projection.stateOf(session).view;
+      if (event.type==='turn/end' || view.lastTool==='benchforge_pipeline_run' ||
+          view.lastTool==='benchforge_pipeline_status')
+        void production.trackReceipt(agent).catch(error=>{if(!preparationLifetime.signal.aborted)logger.error(error);});
+    }
     if (autonomous(agent.id) && ['user/message','tool/result','tool/ptc-dispatch'].includes(event.type))
       control.arm(agent);
     if (!['tool/result','tool/ptc-dispatch'].includes(event.type) || control.isClosed(agent)) return;
@@ -701,8 +722,9 @@ export async function apply(ctx, config) {
   const qualityTarget = session => {
     if (dispatchPaused() || !session?.header || session.header.origin === 'subagent' || control.isClosedId(session.header.id)) return null;
     const view = projection.stateOf(session).view;
-    const review = table.get(session.header.id)?.review;
-    return qualityRunTarget(view, review);
+    const record = table.get(session.header.id);
+    if (view.state === 'interrupted' && record?.suspended) return null;
+    return qualityRunTarget(view, record?.review);
   };
   ctx.provide('benchforgeSessions', {
     revision: config.revision,

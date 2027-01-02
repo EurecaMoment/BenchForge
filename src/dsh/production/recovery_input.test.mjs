@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {receiptMessage} from '../context/production_focus.mjs';
 import {compactToolSchema} from '../tools/invocation/tool_schemas.mjs';
-import {recoveryCorrection} from './recovery_input.mjs';
+import {recoveryCorrection, recoveryInput, sourceReplays} from './recovery_input.mjs';
 
 function task(id, operation, binding, step) {
   return {task_id:id, step, target_step:step, operation, scope:{items:['item-a']},
@@ -20,6 +20,15 @@ const view = {active:true, workspace:'/work', plan:'/work/plan.json', run:'/work
 const check = (bindings, args = {}) => recoveryCorrection({plan:'plan.json', run:'run', bindings, ...args}, view);
 const handle = id => ({task_id:id, state_rev:13});
 const pair = {changed:{item_id:'item-b'}, invariant:{path:'trial.json'}};
+
+test('source replacement remains actionable before item IDs exist', () => {
+  const draft = task('custom', 'revise_execution_plan', 'question_evidence_by_step', 'draft');
+  draft.completion.source_replacement = {tool:'benchforge_pipeline_run', binding:'replay_deficient_step',
+    step:'acquire', requires:['evidence']};
+  assert.deepEqual(recoveryInput(draft).alternatives, [{step:'acquire', requires:['evidence'], items:[]}]);
+  draft.completion.source_replacement.requires = ['other'];
+  assert.deepEqual(sourceReplays(draft.completion), []);
+});
 
 test('paused reserve requires one corrected full ledger and keeps other recoveries incremental', () => {
   const paused = structuredClone(view);

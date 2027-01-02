@@ -343,7 +343,10 @@ def _plan_with_templates(args, directory, config, authoring_sources, session, ac
         template = catalog.get(tid) or {}
         profile = template.get('reasoning_profile')
         if not template.get('reasoning_contract') or not profile or structural_band(profile) != band:
-            raise ValueError(f'{tid}: {band} requires an admitted template or registered candidate with that executable reasoning band')
+            actual = structural_band(profile) if profile and template.get('reasoning_contract') else 'unverified'
+            raise ValueError(f'{tid}: {band} requires an admitted template or registered candidate with that '
+                             f'executable reasoning band. Current band={actual}. Inspect template_inventory for '
+                             'the same measurement or propose a candidate with the required reasoning contract.')
     value = {'schema': 'benchforge.pipeline/v1', 'version': 1, 'pipeline_id': recipe,
              'objective': objective, 'inputs': inputs, 'steps': pipeline['steps'], 'selections': selections,
              'template_contracts': []}

@@ -534,7 +534,7 @@ def _forbidden_json_fields(value, forbidden, path=''):
 
 def validate_reference_payload(reference, data, *, template_id=None):
     if (template_id in ('C66-T01', 'C66-T03') and reference.get('role') == 'sensor_data'
-            and data.get('sensor') != 'rgbd_point_cloud'):
+            and (not isinstance(data, dict) or data.get('sensor') != 'rgbd_point_cloud')):
         raise ValueError('Point cloud detection requires a public rgbd_point_cloud observation')
     if reference.get('representation') != 'public_json':
         return
@@ -587,11 +587,17 @@ def validate_reference_payload(reference, data, *, template_id=None):
         expected = _JSON_ROLE_SCHEMAS.get(role)
         valid = expected is None or isinstance(data, dict) and data.get('schema') in expected
     if not valid:
+        from capabilities.dataset_authoring.evidence_dependency import PublicInputGap
+
         message = f'Public JSON payload does not match declared assessment role {role}'
+        if schemas := _JSON_ROLE_SCHEMAS.get(role):
+            message += '. Accepted schema values: ' + ', '.join(sorted(schemas))
+        if template_id == 'C72-T01' and role == 'identity_card':
+            message += f'. For {SCHEMA} use exactly schema, role, object_id and positions'
         if role == 'calibration':
             message += ('. Supply benchforge.camera-calibration/v1 with K, image_size and pixel_center_offset_px. '
                         'For certified RGB, omit the authored calibration reference so S4 can publish native calibration.')
-        raise ValueError(message)
+        raise PublicInputGap([role], message)
 
 
 def project_public_json(value, role, contract):

@@ -316,7 +316,11 @@ class WorkbenchRunQueryTests(unittest.TestCase):
                 documents.save('plan.json', {'inputs': {'large_input': payload}, 'steps': [
                     {'id': 'collect', 'uses': 'collection.validate', 'review_stage': 'S3',
                      'arguments': {'run_id': '$capture.run_id', 'large_input': 'irrelevant'}}]})
-                documents.save('state.json', {'state': 'running', 'step': 'collect', 'steps': {
+                documents.save('state.json', {'state': 'running', 'step': 'collect',
+                    'source_plan': str(directory.parent / 'plan.json'),
+                    'decision': {'state_rev': 37, 'contract_rev': 2, 'next_action': 'dispatch',
+                                 'recovery_work': {'tasks': ['private detail']}},
+                    'steps': {
                     'collect': {'state': 'completed', 'result': {
                         'large_output': payload, 'schema': 'benchforge.collection-stage/v1',
                         'state': 'completed', 'required_items': 3,
@@ -330,6 +334,9 @@ class WorkbenchRunQueryTests(unittest.TestCase):
         self.assertLess(len(json.dumps(rows)), 20_000)
         for row in rows:
             self.assertNotIn('inputs', row['plan'])
+            self.assertEqual(row['state']['source_plan'], str(Path(row['run']).parent / 'plan.json'))
+            self.assertEqual(row['state']['decision'], {
+                'state_rev': 37, 'contract_rev': 2, 'next_action': 'dispatch'})
             self.assertEqual(row['plan']['steps'][0]['arguments'], {'run_id': '$capture.run_id'})
             result = row['state']['steps']['collect']['result']
             self.assertNotIn('large_output', result)

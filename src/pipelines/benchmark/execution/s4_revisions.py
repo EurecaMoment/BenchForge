@@ -10,7 +10,7 @@ from capabilities.dataset_authoring.ledger_input import ledger_rows, ledger_text
 from service_access.access_scope import current_access, workspace_path
 from storage.artifacts import rows
 from storage.file_versions import changed_sources, file_version, matches_version
-from storage.operation_outputs import physical_path
+from storage.operation_outputs import logical_path, physical_path
 
 
 def checked_collection(documents, reference, original):
@@ -244,15 +244,24 @@ def presentation_delta(state, step, dataset, replacement, findings):
     return repairs or None
 
 
-def _pin_relative_files(record, base, workspace):
+def _pin_relative_files(record, base, workspace, *, previous=None, origin=None, public=None, dataset=None):
     """Keep each row's original file base when a patch comes from another directory."""
     from copy import deepcopy
     from capabilities.dataset_authoring.collection_recovery import _absolute_references
 
-    def absolute(name):
+    def absolute(name, inherited, published):
         if not isinstance(name, str) or Path(name).is_absolute():
             return name
         location = base / name
+        if (not location.exists() and dataset and name in published and '..' not in Path(name).parts
+                and Path(name).parts[:1] in (('assets',), ('media',))):
+            # A local revision may copy the public row verbatim. Resolve only
+            # attachments from this item's frozen manifest, never a sibling.
+            candidate = logical_path(dataset) / name
+            if candidate.is_relative_to(workspace) and candidate.resolve() == candidate and candidate.is_file():
+                return str(candidate)
+        if name in inherited and not location.exists():
+            location = origin / name
         if Path(name).parts[:1] == ('tasks',) and not location.exists():
             location = workspace / name
         return str(location.absolute())
@@ -261,13 +270,19 @@ def _pin_relative_files(record, base, workspace):
     for field in ('media', 'assets', 'question_assets'):
         if not isinstance(row.get(field), list):
             continue
+        prior = (previous or {}).get(field)
+        inherited = []
+        published = (public or {}).get(field) or []
+        if origin and isinstance(prior, list):
+            inherited = [entry.get('path') if isinstance(entry, dict) else entry for entry in prior]
         for index, value in enumerate(row[field]):
             if isinstance(value, dict) and 'path' in value:
-                value['path'] = absolute(value['path'])
+                value['path'] = absolute(value['path'], inherited, published)
             else:
-                row[field][index] = absolute(value)
+                row[field][index] = absolute(value, inherited, published)
     if isinstance(row.get('provenance'), dict):
-        _absolute_references(row['provenance'], base)
+        unchanged = origin and row['provenance'] == (previous or {}).get('provenance')
+        _absolute_references(row['provenance'], origin if unchanged else base)
     return row
 
 
@@ -312,7 +327,15 @@ def _pinned_rows(source, version, pinned):
     return original
 
 
-def unaffected_questions(state, step, documents, workspace, changed_sources):
+def _require_retained_sources(receipt, links, required_sources):
+    if not required_sources:
+        return
+    retained = {link.get('evidence_row_id') for link in links.values()}
+    if not receipt.get('evidence_version') or required_sources - retained or changed_sources(receipt):
+        raise ValueError('Cannot verify every admitted S4 row and its original dependencies before replacing S3')
+
+
+def unaffected_questions(state, step, documents, workspace, changed_sources, *, required_sources=None):
     """Restage unaffected draft rows for verification against the next S3 receipt."""
     from pipelines.benchmark.execution.native_draft import retained_input
 
@@ -330,6 +353,7 @@ def unaffected_questions(state, step, documents, workspace, changed_sources):
     pinned = {name: link for name, link in receipt.get('slot_reservations', {}).items()
               if link['admitted'] and link.get('evidence_id') and link.get('evidence_row_id')
               and link['evidence_row_id'] not in changed_sources}
+    _require_retained_sources(receipt, pinned, required_sources)
     if not pinned:
         return None
     path = Path(source['path'])
@@ -339,28 +363,35 @@ def unaffected_questions(state, step, documents, workspace, changed_sources):
     return str(_merge_rows(records, {}, path, workspace))
 
 
-def stage_partial_rows(plan, state, step, documents, workspace, path, *, recovery=None):
+def stage_partial_rows(plan, state, step, documents, workspace, path, *, recovery=None, required_sources=None):
     """Expand an unfinished S4 submission against its last pinned admitted rows."""
     from pipelines.benchmark.execution.native_draft import retained_input
     from pipelines.benchmark.execution.source_collection import evidence_references
 
     path, workspace = Path(path), Path(workspace)
+
+    def unmerged():
+        if required_sources:
+            raise ValueError('Cannot merge the S4 patch without a verified allocation and admitted rows')
+        return str(path)
+
     prior = state.get('steps', {}).get(step, {})
     if prior.get('state') == 'completed' or step in state.get('s4_replay_baselines', {}):
-        return str(path)
+        return unmerged()
     current = prior.get('result') or {}
     receipt = retained_input(current, documents)
     reservations = receipt.get('slot_reservations') or {}
     pinned = {name: link for name, link in reservations.items() if link['admitted']}
+    _require_retained_sources(receipt, pinned, required_sources)
     if (not reservations or not receipt.get('shortfall') or not receipt.get('accepted_collection')
             or receipt.get('question_collection') or receipt.get('items') != len(pinned)
             or receipt.get('submitted_evidence') != receipt.get('evidence')):
-        return str(path)
+        return unmerged()
     from pipelines.benchmark.design.measurement_slots import shard_slots
 
     allocation = shard_slots(plan).get(step)
     if not allocation:
-        return str(path)
+        return unmerged()
     owner = {name: tid for tid, names in allocation.items() for name in names}
     if any(owner.get(name) != link['template_id'] for name, link in reservations.items()):
         raise ValueError('The pinned S4 rows no longer match the current allocation')
@@ -370,9 +401,11 @@ def stage_partial_rows(plan, state, step, documents, workspace, path, *, recover
     scopes = _write_scopes(state, step, recovery)
     if not pinned and (not scopes or all(scope.get('allocation') == scope['write_set'] for scope in scopes)):
         return str(path)
-    if changed_sources(receipt):
+    if not required_sources and changed_sources(receipt):
         raise ValueError('The versioned S4 input or a dependency changed. Refresh the affected receipt before editing.')
-    original = _pinned_rows(source, receipt['evidence_version'], pinned)
+    # Read rejected rows as reference manifests only. Never merge them back
+    # unless the author explicitly supplies a replacement.
+    original = _pinned_rows(source, receipt['evidence_version'], reservations)
     by_row, by_candidate = {}, {}
     for slot, link in reservations.items():
         for index, key in ((by_row, 'evidence_row_id'), (by_candidate, 'evidence_id')):
@@ -405,11 +438,10 @@ def stage_partial_rows(plan, state, step, documents, workspace, path, *, recover
         if slot in pinned:
             previous = original[slot]
             if row != previous or path.parent != source.parent and (
-                    _pin_relative_files(row, path.parent, workspace) != _pin_relative_files(previous, source.parent, workspace)):
+                    _pin_relative_files(row, path.parent, workspace, previous=previous, origin=source.parent)
+                    != _pin_relative_files(previous, source.parent, workspace)):
                 raise ValueError(f'{slot} is already admitted and outside the S4 write set')
             continue
-        if path.parent != source.parent:
-            row = _pin_relative_files(row, path.parent, workspace)
         edits.append((slot, row))
     if not edits or len(edits) > len(writable):
         raise ValueError('Submit changed rows for the outstanding S4 write set only')
@@ -427,10 +459,12 @@ def stage_partial_rows(plan, state, step, documents, workspace, path, *, recover
         if previous.get('evidence_row_id') and not evidence_references(row) and not any(
                 key in row for key in ('media', 'view_index', 'view_indices', 's3_provenance')):
             row = {**row, 'evidence_row_id': previous['evidence_row_id']}
+        if path.parent != source.parent:
+            row = _pin_relative_files(row, path.parent, workspace, previous=original.get(slot), origin=source.parent)
         changed[slot] = row
     if not any(changed.keys() <= scope for scope in eligible):
         raise ValueError('A local S4 submission must belong to a single authorized write set')
-    combined = {**original, **changed}
+    combined = {**{slot: original[slot] for slot in pinned}, **changed}
     ordered = {slot: {**combined[slot], 'slot_id': slot, 'template_id': tid}
                for slot, tid in owner.items() if slot in combined}
     return str(_merge_rows(ordered, {}, source, workspace))
@@ -503,7 +537,11 @@ def stage_replay_rows(state, step, documents, workspace, replacement, issues=Non
                 raise ValueError('The previous S4 candidate changed. Submit a complete ledger.')
         destination = Path(source['path'])
         if path.parent != destination.parent:
-            after = {key: _pin_relative_files(row, path.parent, workspace) for key, row in after.items()}
+            manifest = physical_path(product['dataset']) / 'questions.jsonl'
+            public = {row['item_id']: row for row in rows(manifest)} if manifest.is_file() else {}
+            after = {key: _pin_relative_files(row, path.parent, workspace, previous=base[key],
+                                              origin=destination.parent, public=public.get(selected[key][0]),
+                                              dataset=product['dataset']) for key, row in after.items()}
         if quality_items:
             # A changed object or view can alter the candidate sort order. Keep
             # the frozen slot assignment even if the author omitted slot IDs.

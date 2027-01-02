@@ -25,6 +25,8 @@ _CAUSES = {
 
 def control_cause(detail):
     """Project only a safe code and public parameter name from one validation error."""
+    if 'provenance.derivation must be an object' in detail:
+        return {'code': 'derivation', 'field': 'provenance.derivation'}
     parameter = re.search(r'has unresolved public parameters: ([A-Za-z_]\w{0,63})(?=[,. ]|$)', detail)
     if parameter:
         return {'code': 'public_parameter', 'field': 'parameters.' + parameter[1]}

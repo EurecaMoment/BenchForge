@@ -6,6 +6,7 @@ import re
 import numpy as np
 
 from capabilities import legacy_input as historic
+from capabilities.task_catalog.measurement_roles import SOLID_RELATION_PROGRAM
 from capabilities.dataset_authoring.evidence_dependency import ParameterError
 from capabilities.dataset_authoring.legacy_answers import CENTER_DESCRIPTION, canonical_parameter
 from capabilities.dataset_authoring.fixed_constraints import labeled_values, unique_choice
@@ -247,7 +248,14 @@ def north_reference(capture, p):
 
 
 def match_surface_point(capture, p):
+    from PIL import Image
+    from capabilities.dataset_authoring.measurement_inputs import check_pixel_bounds
+
     a, b = capture.view(0), capture.view(1)
+    with Image.open(capture.media[0]) as first, Image.open(capture.media[1]) as second:
+        check_pixel_bounds('point', p['point'], first.size)
+        for identifier, position in labeled_values(p['markers'], 'markers'):
+            check_pixel_bounds(f'markers.{identifier}', position, second.size)
     point = camera_point(capture, a, p['point'])
     matrix = transform(b['camera'])
     x, y, z_back = matrix[:3, :3] @ (point - matrix[3, :3])
@@ -800,7 +808,7 @@ PROGRAMS = {
     'C65-T02': multiview_primitive,
     'C65-T03': primitive_class,
     'C69-T02': projected_intersection,
-    'C69-T03': solid_relation,
+    SOLID_RELATION_PROGRAM: solid_relation,
     'C66-T01': detections,
     'C66-T03': sparse_detections,
     'C68-T01': region_members,

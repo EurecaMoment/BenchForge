@@ -220,6 +220,26 @@ def certified_replays(plan, state):
     return requests
 
 
+def _pinned_observations(path, version, pinned):
+    """Match each source supporting admitted questions exactly once, independent of file order."""
+    from capabilities.dataset_authoring.ledger_input import ledger_rows
+    from pipelines.benchmark.execution.source_collection import observation_identity
+
+    identities = {}
+    for row in ledger_rows(path, version):
+        if not isinstance(row, dict):
+            raise ValueError('Each S3 replacement must be an observation object')
+        name = row.get('row_id')
+        if not isinstance(name, str) or name not in pinned:
+            continue
+        if name in identities:
+            raise ValueError('The ledger must preserve each admitted S4 observation exactly once')
+        identities[name] = observation_identity(row, Path(path).parent)
+    if identities.keys() != pinned:
+        raise ValueError('The ledger must include every admitted S4 observation')
+    return identities
+
+
 def _replace_scoped_sources(root, path, receipt, scope):
     """Replace named S3 observations and carry every other frozen source forward."""
     from capabilities.dataset_authoring.ledger_input import ledger_rows
@@ -363,6 +383,64 @@ def restore_sibling_repairs(state, question, product):
     return restored
 
 
+def _unused_sources(assignment, parent, result, links, pinned):
+    """A rejected draft can reuse an admitted observation. Offer the remaining
+    certified rows as choices, without assigning them to particular slots.
+    """
+    receipt = parent.get('result') or {}
+    if (not pinned or parent.get('state') != 'completed' or not receipt.get('evidence')
+            or result.get('accepted_collection') != receipt['evidence']):
+        return
+    rows = (receipt.get('measurement_feasibility') or {}).get('rows', ())
+    for tid, count in result['shortfall'].items():
+        names = (assignment or {}).get(tid, ())
+        vacant = [name for name in names if not links.get(name, {}).get('admitted')]
+        if not vacant or len(vacant) > count:
+            continue
+        if not any(links.get(name, {}).get('evidence_row_id') in pinned for name in vacant):
+            continue
+        candidates = [row for row in rows if row.get('template_id') == tid]
+        by_row = {row.get('evidence_row_id'): row.get('evidence_id') for row in candidates}
+        # Spare pools and grouped measurements have separate selection rules.
+        # Never broaden the write set across an ambiguous source assignment.
+        if (len(candidates) != len(names) or len(by_row) != len(names)
+                or len(set(by_row.values())) != len(names)
+                or any(not key or not value for key, value in by_row.items())
+                or any(row.get('group_id') for row in candidates)):
+            continue
+        if any(link.get('template_id') != tid or link.get('group_id') or not link.get('evidence_id')
+               or by_row.get(link.get('evidence_row_id')) != link['evidence_id']
+               for name in names if (link := links.get(name))):
+            continue
+        free = by_row.keys() - pinned
+        if len(free) == len(vacant):
+            for key in sorted(free):
+                yield {'template_id': tid, 'evidence_row_id': key, 'evidence_id': by_row[key],
+                       'check': 'question_supply'}
+
+
+def source_repair_scope(plan, question, parent, result, documents):
+    """Resolve the same authorized sources when proposing and committing a replay."""
+    from pipelines.benchmark.design.measurement_slots import repair_reservations, shard_slots
+    from pipelines.benchmark.execution.native_draft import retained_input
+
+    retained = retained_input(result, documents)
+    pinned = {link['evidence_row_id'] for receipt in (result, retained)
+              for link in (receipt.get('slot_reservations') or {}).values()
+              if link.get('admitted') and link.get('evidence_row_id')}
+    if not result.get('repair_stalled') or not result.get('shortfall'):
+        return pinned, []
+    assignment = shard_slots(plan).get(question)
+    links = repair_reservations(assignment, parent, result, retained)
+    available = [dict(link, slot_id=slot, check='question_supply') for slot, link in links.items()
+                 if link.get('admitted') is False and link.get('evidence_row_id') and link.get('evidence_id')
+                 and link['evidence_row_id'] not in pinned and link['template_id'] in result['shortfall']]
+    named = {link['evidence_row_id'] for link in available}
+    available.extend(row for row in _unused_sources(assignment, parent, result, links, pinned)
+                     if row['evidence_row_id'] not in named)
+    return pinned, available
+
+
 def prepare_replay(plan, state, request, workspace, documents, *, automatic=False, allow_item_delta=False):
     """Return isolated input changes and record the prior receipts before invalidation."""
     if not isinstance(request, dict) or set(request) - {'step', 'evidence', 'question_evidence'}:
@@ -459,9 +537,11 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
     occupied = None
     quality_scope = None
     question_result = state['steps'].get(question, {}).get('result') or {}
+    pinned, authorized = set(), []
     if operation in COLLECTION_OPERATIONS and question_result.get('state') in ('needs_input', 'needs_evidence'):
         from pipelines.benchmark.execution.delivery_contract import prior_allocation_conflicts
 
+        pinned, authorized = source_repair_scope(plan, question, current, question_result, documents)
         conflicts = prior_allocation_conflicts(
             plan, state, members[question], question_result) or question_result.get('issues') or []
         if any(row.get('check') == 'duplicate_observation' and row.get('dependency') for row in conflicts):
@@ -483,6 +563,8 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                     if not findings:
                         findings = [row for row in result.get('issues', ())
                                     if isinstance(row.get('dependency'), dict)]
+                    if not findings:
+                        findings = authorized
                     if not findings and result.get('shortfall'):
                         from pipelines.benchmark.execution.native_draft import partial_bindings, unbound_findings
 
@@ -539,30 +621,24 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
     if request.get('evidence'):
         replacement = validate_path(request['evidence'])
         tasks = ((state.get('decision') or {}).get('recovery_work') or {}).get('tasks', ())
-        scopes = [task['scope'] for task in tasks if task.get('operation') == 'replace_collection_evidence'
-                  and task.get('target_step') == target and task['scope'].get('write_set')
-                  and task['scope'].get('evidence_rows')]
+        scopes = []
+        for task in tasks:
+            alternate = task.get('completion', {}).get('source_replacement') or {}
+            direct = task.get('operation') == 'replace_collection_evidence' and task.get('target_step') == target
+            if direct or (task.get('step') == question and alternate.get('step') == target):
+                scope = task['scope']
+                if scope.get('write_set') and scope.get('evidence_rows') and scope not in scopes:
+                    scopes.append(scope)
+        if authorized and not scopes and not quality_scope and occupied is None:
+            scopes = [{'evidence_rows': [row['evidence_row_id'] for row in authorized]}]
         if quality_scope:
             scopes = [quality_scope]
         if len(scopes) > 1:
             raise ValueError('Select one unambiguous S3 source replacement operation')
         if scopes:
+            if not quality_scope and pinned.intersection(scopes[0]['evidence_rows']):
+                raise ValueError('The S3 write set conflicts with an admitted S4 observation')
             replacement, changed_sources = _replace_scoped_sources(root, replacement, current['result'], scopes[0])
-            if not request.get('question_evidence'):
-                from pipelines.benchmark.execution.s4_revisions import unaffected_questions
-
-                try:
-                    retained = unaffected_questions(state, question, documents, root, changed_sources)
-                except (OSError, ValueError):
-                    if quality_scope:
-                        raise
-                    # Stale inputs cannot be carried to a new source revision.
-                    retained = None
-                if retained:
-                    changes['question_evidence_by_step'] = {question: retained}
-                elif quality_scope and any(row.get('evidence_row_id') not in changed_sources
-                                           for row in quality_scope['slots'].values()):
-                    raise ValueError('Cannot retain the unaffected slots from the frozen S4 ledger')
         if occupied is not None:
             episodes = [episode for episode, _ in _episode_rows(replacement, 'provenance')]
             original_count = state['steps'][target]['result'].get('items', 0)
@@ -574,6 +650,28 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
 
             replacement = _replace_conflicts(root, replacement, current['result'],
                                              reserved_observations(plan, state, target))
+        if pinned and not scopes:
+            # Verify the final ledger, including any expanded conflict patch.
+            receipt = current['result']
+            previous_rows = _pinned_observations(receipt['evidence'], receipt['evidence_version'], pinned)
+            if previous_rows != _pinned_observations(replacement, None, pinned):
+                raise ValueError('The new ledger must preserve every admitted S4 observation')
+        if (scopes or pinned) and not request.get('question_evidence'):
+            from pipelines.benchmark.execution.s4_revisions import unaffected_questions
+
+            try:
+                retained = unaffected_questions(state, question, documents, root, changed_sources,
+                                                required_sources=pinned)
+            except (OSError, ValueError):
+                if quality_scope or pinned:
+                    raise
+                # Stale inputs cannot be carried to a new source revision.
+                retained = None
+            if retained:
+                changes['question_evidence_by_step'] = {question: retained}
+            elif pinned or (quality_scope and any(row.get('evidence_row_id') not in changed_sources
+                                                  for row in quality_scope['slots'].values())):
+                raise ValueError('Cannot retain the unaffected slots from the frozen S4 ledger')
         changes['evidence_by_step'] = {target: replacement}
     if request.get('question_evidence'):
         path = request['question_evidence']
@@ -592,6 +690,12 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
                 delta = None
             if delta:
                 return {'item_repairs': {question: delta}}
+        if (changed_sources or pinned) and not quality_scope:
+            # Merge against the live, versioned S4 receipt before invalidation.
+            from pipelines.benchmark.execution.s4_revisions import stage_partial_rows
+
+            replacement = stage_partial_rows(plan, state, question, documents, root, replacement,
+                                             required_sources=pinned)
         if operation == 'templates.produce' or quality_scope:
             from capabilities.dataset_authoring.ledger_input import ledger_text
             from pipelines.benchmark.execution.s4_revisions import _write_scopes, stage_replay_rows
@@ -657,7 +761,7 @@ def prepare_replay(plan, state, request, workspace, documents, *, automatic=Fals
         state['steps'].pop(name, None)
         revisions[name] = revision
     if (operation in COLLECTION_OPERATIONS and not request.get('question_evidence')
-            and (quality_scope or any(row.get('check') == 'duplicate_observation'
+            and (quality_scope or changed_sources or pinned or any(row.get('check') == 'duplicate_observation'
                     or requires_source_change(row.get('dependency') or {})
                     for row in findings))):
         # The old annotations refer to the invalidated S3 ledger.

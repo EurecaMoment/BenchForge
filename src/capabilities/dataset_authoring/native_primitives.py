@@ -25,6 +25,20 @@ def visible(view, identifier):
     return bool(row and row['mask']['area_px'] > 0)
 
 
+def visible_targets(capture, targets, indices):
+    """Resolve the visible domain only for measurements that require seeing the target."""
+    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError
+
+    views = [capture.view(index) for index in indices]
+    available = [name for name in targets if any(visible(view, name) for view in views)]
+    if not available:
+        raise EvidenceDependencyError(
+            'No eligible target is visible in the required public view(s). Bind another approved view '
+            'or acquire one showing a compatible target: ' + ', '.join(targets[:6]),
+            'public_view_binding', target_ids=targets[:6], checked_views=len(views))
+    return available
+
+
 def primitive_class(capture, p):
     row = entity(capture.entities(), p['object'])
     supplied = row['geometry_parts']
@@ -53,6 +67,36 @@ def axis_aligned_solid_box(row):
                                       'native_entity_geometry', geometry='world_axis_aligned_box',
                                       entity_id=row.get('id'))
     return limits(row)
+
+
+def solid_box_targets(capture, roles, parameters):
+    """Confirm the geometry domain using the same primitive test as the native program."""
+    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, ParameterError
+
+    entities = capture.entities()
+    required = len(roles)
+    available = []
+    for identifier in entities:
+        try:
+            axis_aligned_solid_box(entity(entities, identifier))
+        except (ValueError, KeyError, TypeError, IndexError):
+            continue
+        available.append(identifier)
+    if len(available) < required:
+        raise EvidenceDependencyError(
+            f'Need {required} world-axis-aligned solid box primitives. Choose a compatible scene or '
+            'measure another property within the contract.', 'native_entity_geometry',
+            geometry='world_axis_aligned_box', required=required, available=len(available))
+    for key in roles:
+        supplied = parameters.get(key)
+        if isinstance(supplied, dict):
+            supplied = supplied.get('id')
+        if supplied is not None and supplied not in available:
+            raise ParameterError(key, 'Select a measured solid box from: ' + ', '.join(available[:12]),
+                                 candidates=available[:12], actual=supplied)
+    if required == 2 and 'A' in parameters and parameters['A'] == parameters.get('B'):
+        raise ParameterError('B', 'Use two distinct solid boxes.')
+    return available
 
 
 def certified_surface_box(entity_row):

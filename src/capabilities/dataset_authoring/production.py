@@ -4,6 +4,7 @@ from capabilities.dataset_authoring.evidence_dependency import PublicInputGap
 from capabilities.task_catalog.allocation import counts_for
 from capabilities.task_catalog.execution_support import INTERACTIVE_PROGRAM_IDS, fixed_program
 import json
+import math
 import os
 import shutil
 import zipfile
@@ -25,7 +26,10 @@ from capabilities.dataset_authoring.adapters import generate
 from capabilities.dataset_authoring.question_writing import parameter_spec
 from capabilities.dataset_authoring.question_writing import contract
 from capabilities.dataset_authoring.question_writing import normalize_authored_options, question_text
-from capabilities.dataset_authoring.question_writing import validate_difficulty, validate_spec, requires_wording_review, validate_public_metadata
+from capabilities.dataset_authoring.question_writing import (
+    public_information, requires_wording_review, validate_difficulty, validate_public_declarations,
+    validate_public_metadata, validate_spec,
+)
 from capabilities.dataset_authoring.collection_recovery import (
     bind_frozen_public_query, candidate_identity, prepare_parameters, record_identity,
 )
@@ -59,6 +63,7 @@ def observation_bundles(row, resolve, read_bytes):
         contract_for_row, input_role, validate_reference_payload,
     )
 
+    validate_public_declarations(row)
     assets = row_files(row, 'assets')
     approved = None
     contract = contract_for_row(row)
@@ -87,7 +92,124 @@ def observation_bundles(row, resolve, read_bytes):
         raise ValueError('Missing registered public sensor channels: ' + ', '.join(sorted(missing)))
 
 
-def validate_visible_input_claims(row, resolve, *, vocabulary=None, bundles=None, published_media=False):
+def verify_contact_source(template, parameters, presentation, receipt, *, record=None, base='.'):
+    """Verify volunteered bounds against the accepted source, never infer them from the answer."""
+    from capabilities.dataset_authoring.measurement_roles import _public_boxes, exact_contact
+
+    if not exact_contact(template) or not receipt:
+        return set()
+    boxes = _public_boxes(presentation)
+    from capabilities.dataset_authoring.fixed_native import Capture, entity
+    from capabilities.dataset_authoring.native_primitives import axis_aligned_solid_box
+
+    capture = Capture(record or {}, base, receipt)
+    if len(boxes) < 2 and record is not None:
+        row = {'template_id': record.get('template_id'), 'question_presentation': presentation,
+               'provided_information': public_information(record.get('provided_information', ())),
+               'assets': question_asset_paths(record), 'media': record.get('media', ())}
+        bundles = observation_bundles(row, lambda name: (Path(base) / name).resolve(),
+                                      lambda path, **_: path.read_bytes())
+        verify_metric_observations(bundles, capture=capture)
+    if not boxes:
+        return capture.dependencies
+    entities = capture.entities()
+    for role, corners in boxes.items():
+        actual = axis_aligned_solid_box(entity(entities, parameters[role]))
+        if any(not math.isclose(value, measured, rel_tol=0, abs_tol=1e-9)
+               for public, native in zip(corners, actual) for value, measured in zip(public, native)):
+            raise ValueError(f'Public bounds for entity {role} differ from its accepted world box in metres.')
+    return capture.dependencies
+
+
+def _metric_camera(ref, data):
+    from capabilities.data_acquisition.measurements.public_measurements import (
+        calibrated_intrinsics, optical_pose, pixel_center_offset,
+    )
+    from capabilities.dataset_authoring.assessment_input_contracts import validate_reference_payload
+    from capabilities.dataset_authoring.fixed_native import transform
+
+    try:
+        validate_reference_payload(ref, data)
+        calibrated_intrinsics(data.get('K', data.get('camera_matrix')))
+        if 'pixel_center_offset_px' in data:
+            pixel_center_offset(data)
+        if 'T_world_camera_usd' in data:
+            transform(data)
+        if 'camera_to_world_4x4' in data:
+            optical_pose({'T_reference_camera_optical': data['camera_to_world_4x4']})
+        size = data.get('image_size')
+        if not isinstance(size, list) or len(size) != 2 or not all(type(v) is int and v > 0 for v in size):
+            raise ValueError('Invalid image_size')
+    except (ValueError, TypeError, OverflowError) as error:
+        raise PublicInputGap({'calibration'}, 'Provide valid intrinsics, image_size and a rigid pose if supplied') from error
+
+
+def _matches_native_depth(capture, data, path, unit):
+    import numpy as np
+    from capabilities.dataset_authoring.camera_publication import _depth_unit, _matches_camera_calibration
+    from capabilities.dataset_authoring.fixed_native import optical_rotation, transform
+
+    card = {**data, 'K': data.get('K', data.get('camera_matrix'))}
+    for index in range(len(capture.media)):
+        view = capture.view(index, camera_only=True)
+        camera = view['camera']
+        if not _matches_camera_calibration(card, camera):
+            continue
+        if 'camera_to_world_4x4' in data:
+            optical = np.eye(4)
+            optical[:3, :3] = optical_rotation(camera)
+            optical[:3, 3] = transform(camera)[3, :3]
+            if not np.allclose(data['camera_to_world_4x4'], optical, rtol=0, atol=1e-6):
+                continue
+        if _depth_unit(capture, view, [path]) == unit:
+            return True
+    return False
+
+
+def verify_metric_observations(bundles, *, capture=None):
+    """Check each measured raster against a public camera and, on replay, the same native frame."""
+    import numpy as np
+    from PIL import Image
+
+    from capabilities.dataset_authoring.measurement_roles import _metric_units
+
+    cameras, depths = [], []
+    for ref, path, data, _ in bundles:
+        if ref.get('role') == 'calibration' and ref.get('representation') == 'public_json':
+            _metric_camera(ref, data)
+            cameras.append((ref, data))
+        if ref.get('role') == 'depth' and ref.get('representation') == 'image':
+            with Image.open(path) as image:
+                pixels = np.asarray(image)
+                if (pixels.ndim != 2 or pixels.dtype.kind not in 'fiu' or pixels.dtype.itemsize < 2
+                        or not np.isfinite(pixels).all() or (pixels < 0).any() or not (pixels > 0).any()):
+                    raise PublicInputGap({'depth'}, 'Supply positive metric depth samples, with zero for invalid pixels')
+                unit = 'm' if pixels.dtype.kind == 'f' else 'mm'
+                depths.append((ref, path, list(image.size), unit))
+    missing = {role for role, values in (('calibration', cameras), ('depth', depths)) if not values}
+    if missing:
+        raise PublicInputGap(missing, 'Supply both world box bounds or calibrated metric depth')
+    for ref, path, size, unit in depths:
+        label_units = _metric_units(ref.get('label', ''))
+        for camera, data in cameras:
+            if data['image_size'] != size:
+                continue
+            if 'timestamp_s' in ref and 'timestamp_s' in camera and ref['timestamp_s'] != camera['timestamp_s']:
+                continue
+            declared = data.get('depth_unit')
+            if declared is not None and (not isinstance(declared, str) or _metric_units(declared) != {unit}):
+                continue
+            if (declared is None or label_units) and label_units != {unit}:
+                continue
+            if capture is None or _matches_native_depth(capture, data, path, unit):
+                break
+        else:
+            raise PublicInputGap({'calibration', 'depth'}, 'Match calibration and depth to one certified frame. '
+                                 'Declare floating-point metres or integer millimetres and matching image_size')
+
+
+def validate_visible_input_claims(row, resolve, *, vocabulary=None, bundles=None, published_media=False,
+                                  template=None):
     """Check explicit evidence promises against the same packet used for evaluation."""
     from capabilities.dataset_authoring.observation_inputs import (
         claimed_calibration_fields, require_claimed_calibration_fields, require_claimed_rgbd,
@@ -95,17 +217,21 @@ def validate_visible_input_claims(row, resolve, *, vocabulary=None, bundles=None
         require_public_detection_vocabulary, required_named_attachment_files, required_rgbd_roles,
     )
     from capabilities.dataset_authoring.assessment_input_contracts import contract_for_row
+    from capabilities.dataset_authoring.measurement_roles import contact_needs_review
 
     presentation = row['question_presentation']
     provided = row.get('provided_information', ())
     calibration_fields = claimed_calibration_fields(presentation, provided)
-    if not (bundles is not None or vocabulary is not None or calibration_fields
+    metric = template is not None and contact_needs_review(template, presentation)
+    if not (metric or bundles is not None or vocabulary is not None or calibration_fields
             or any(Path(name).name == 'calibration.json' for name in row.get('assets', ()))
             or required_rgbd_roles(presentation, provided, include_rgb=True)
             or required_named_attachment_files(presentation, provided)):
         return
     if bundles is None:
         bundles = list(observation_bundles(row, resolve, lambda file, **_: file.read_bytes()))
+    if metric:
+        verify_metric_observations(bundles)
     if published_media:
         bundles = [
             (ref, Path(row['media'][ref['index']]) if ref['source'] == 'media' else path, data, linked)
@@ -262,6 +388,7 @@ def project_assessment_packet(question, template_id, resolve):
     )
     from capabilities.dataset_authoring.question_writing import question_text
 
+    validate_public_declarations(question)
     presentation = bind_presentation(question['question_presentation'], template_id)
     source_question = {**question, 'question_presentation': presentation}
     input_contract = audit_packet(source_question, raw_references(source_question))
@@ -571,7 +698,9 @@ def bind_record(template, row, base, receipt=None, *, derived_answer=_UNSPECIFIE
     if template['protocol']['history_access_required'] and not row.get('history_access_mode'):
         raise ValueError('History template needs a frozen history access mode. Set the top-level JSONL field '
                          'history_access_mode. Use previous_observations when prior public views are allowed.')
-    validate_public_metadata([row['provided_information'], row['reference_frame'], row.get('history_access_mode')])
+    provided = public_information(row['provided_information'])
+    validate_public_metadata(row['reference_frame'], field='reference_frame')
+    validate_public_metadata(row.get('history_access_mode'), field='history_access_mode')
     media = [Path(p) if Path(p).is_absolute() else base/p for p in row.get('media', [])]
     if not isinstance(row.get('assets', []), list) or any(not isinstance(p, str) or not p for p in row.get('assets', [])):
         raise ValueError('Evidence assets must be an explicit list of public file paths')
@@ -606,7 +735,7 @@ def bind_record(template, row, base, receipt=None, *, derived_answer=_UNSPECIFIE
                     if 'positions' in data or public['question_presentation'].get('stem') == location_query(row['parameters'])['stem']:
                         check_position_card(row['parameters'], data)
     return {'parameters': row['parameters'], 'media': media, 'assets': assets, 'source': raw, 'oracle': answer,
-            'provided_information': row['provided_information'], 'oracle_version': row['oracle_version'],
+            'provided_information': provided, 'oracle_version': row['oracle_version'],
             'reference_frame': row['reference_frame'], 'source_provenance': {**source, 'path': str(path.resolve()), 'answer_selector': answer_selector, 'admission_selector': selector},
             'history_access_mode': row.get('history_access_mode'), 'admission': admission,
             'question_spec': row.get('question_spec'), 'source_version': source_version}
@@ -948,6 +1077,8 @@ def produce(args, directory, config=None, *, prepare_controls=None):
 
                     require_prompt_matches(template, presentation, sample['parameters'])
                 if using_source:
+                    verify_contact_source(template, sample['parameters'], presentation, receipt,
+                                          record=row, base=evidence_path.parent)
                     observations = {'template_id': tid, 'question_presentation': presentation,
                                     'media': sample['media'], 'assets': sample.get('assets', []),
                                     'provided_information': sample.get('provided_information', ())}
@@ -956,7 +1087,7 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                     bundles = list(observation_bundles(observations, lambda file: Path(file).resolve(),
                                                        lambda file, **_: file.read_bytes()))
                     validate_visible_input_claims(observations, lambda file: Path(file).resolve(),
-                                                  vocabulary=vocabulary, bundles=bundles)
+                                                  vocabulary=vocabulary, bundles=bundles, template=template)
                 difficulty = validate_difficulty(spec, tid, seed, template=template)
                 # Keep the certified source intact and publish the registered English label.
                 sample['oracle'] = canonical_answer(template.get('base_template_id', tid), sample['oracle'])
@@ -1010,14 +1141,17 @@ def produce(args, directory, config=None, *, prepare_controls=None):
                         projected, _ = project_presentation(presentation, tid, packet)
                         packet['question_presentation'] = projected
                     validate_visible_input_claims(
-                        packet, resolve_public_file, vocabulary=vocabulary, published_media=True)
+                        packet, resolve_public_file, vocabulary=vocabulary, published_media=True, template=template)
                     task_identity, public_identity = record_identity(template, row, evidence_path.parent, presentation)
                     if task_identity in task_identities or public_identity in public_identities:
                         raise ValueError('Duplicate question/evidence binding within the dataset')
             except (ValueError, OSError) as error:
+                from capabilities.dataset_authoring.evidence_dependency import evidence_finding
+
                 rejected.append({
                     'template_id': tid, 'item_id': item_id, 'source_item_id': row.get('item_id') if using_source else None,
                     'reason': 'question_evidence_rejected', 'detail': str(error),
+                    **evidence_finding(error),
                 })
                 continue
             if difficulty is not None:
@@ -1294,6 +1428,22 @@ def archive_entries(target, expected):
         return False
 
 
+def verify_public_archive(target, questions, source):
+    """Recheck the actual student rows after archive creation or checkpoint reuse."""
+    from storage.operation_outputs import is_projected_text, projected_text
+
+    project = is_projected_text(source, source.stat().st_size)
+    with zipfile.ZipFile(target) as archive, archive.open('questions.jsonl') as stream:
+        for approved, line in zip(questions, stream, strict=True):
+            published = json.loads(line)
+            if published != approved and project:
+                raw = json.dumps(approved, ensure_ascii=False).encode()
+                approved = json.loads(projected_text(raw))
+            if published != approved:
+                raise ValueError('Public archive differs from the reviewed questions')
+            validate_public_declarations(published)
+
+
 # Check quantity gaps, scenario acceptance, and answer contracts, packaging publishable data and controlled evaluation materials.
 def verify_repair_contents(root, source, questions, repaired_items, repairs=None):
     original = rows(source / 'questions.jsonl')
@@ -1399,7 +1549,7 @@ def prepare_item_repair(root, directory, args, repairs):
                         row, template['id'], lambda file: public_file(root, file))
                     validate_choice(template, gold['answer'], packet['question_presentation'],
                                     parameters=gold['parameters'])
-                    validate_visible_input_claims(packet, lambda file: public_file(root, file))
+                    validate_visible_input_claims(packet, lambda file: public_file(root, file), template=template)
                     gold['wording_review_required'] = requires_wording_review(template, revised, gold['parameters'])
             except ValueError as error:
                 rejected.append({'item_id': key, 'template_id': template['id'],
@@ -1551,6 +1701,7 @@ def package(args, directory, config=None, *, audit=None):
                 or question['answer_conventions'] != {key: answer[key] for key in ('unit', 'frame')}):
             raise ValueError('Public vector conventions differ from the frozen measurement')
         if receipts is None:
+            validate_public_declarations(question)
             validate_choice(question, answer, question['question_presentation'], parameters=authority.get('parameters'))
         if receipts:
             source = authority.get('source_provenance') or {}
@@ -1722,6 +1873,12 @@ def package(args, directory, config=None, *, audit=None):
                 if archive_input_versions(inputs) != versions or not archive_entries(target, expected):
                     raise ValueError('Delivery archive inputs changed or archive is incomplete: ' + kind)
                 write(checkpoint, {'inputs': versions, 'archive': file_version(target)})
+            if kind == 'public_bundle':
+                try:
+                    verify_public_archive(target, questions, root / 'questions.jsonl')
+                except (ValueError, zipfile.BadZipFile):
+                    checkpoint.unlink(missing_ok=True)
+                    raise
             bundle_names[kind] = target.name
         manifest = {'schema': 'benchforge.delivery/v1', 'accepted': len(questions),
                     'purpose': purpose, 'bundles': bundle_names}

@@ -9,6 +9,20 @@ import {visible, parse, patch} from './projection_helpers.mjs';
 
 const formalMutations = new Set(['benchforge_pipeline_plan','benchforge_pipeline_run','benchforge_stage_review']);
 
+// Older CLI validation failures carry the authoring source inside an error
+// string. Only a draft diagnostic can authorize another planning attempt.
+function draftCorrection(call, receipt, text, failed) {
+  const diagnostic = receipt ?? parse(text.trim().replace(/^Error:\s*/, ''));
+  const issue = failed ? String(diagnostic?.error || text) :
+    (receipt.issues || []).join('\n') || receipt.error || receipt.next || 'Review the S1 evidence requirements.';
+  if (diagnostic?.repair_owner || diagnostic?.retryable===false ||
+      /permission|denied|forbidden|unauthori[sz]ed|security|access control|outside (?:the )?workspace|\b(?:401|403)\b/i.test(issue)) return;
+  if (failed && !/Saved authoring sources:|quota|allocation|target_items|assessment_path|request_path/i.test(issue)) return;
+  const sources = diagnostic?.authoring_sources ?? parse(issue.match(/Saved authoring sources:\s*(\{[^\n]+\})/)?.[1]);
+  const source = sources?.request_path || sources?.assessment_path;
+  return {seq:call.seq,issue:issue.slice(0,1000),...(typeof source==='string' && {source})};
+}
+
 // A retry, a surplus observation or a temporary drop followed by recovery
 // cannot renew the production window. The projection survives host reloads.
 function receiptProgress(previous, decision, time) {
@@ -74,6 +88,8 @@ export function projectToolResult(state, event) {
   // Large receipts may be truncated. Prefer the compact metadata receipt.
   const text = visible(message);
   const receipt = toolReceipt(call.name,parse(text),event.data.meta);
+  const draft = call.name==='benchforge_pipeline_plan' && !view.run && view.stage==='S1';
+  if (draft && (call.seq < state.requestSeq || call.seq < view.planCorrection?.seq)) return next;
   if(call.name==='benchforge_pipeline_run' && view.plan && call.plan &&
     !sameWorkspacePath(call.workspace,call.plan,view.plan)) return next;
   if(view.state==='completed') {
@@ -91,9 +107,15 @@ export function projectToolResult(state, event) {
   if(message?.isError || event.data.error) {
     const reason = view.active && serviceFailure(call,receipt,text);
     const error = (reason || text).slice(0,700);
+    if (draft && !view.review && !reason && !view.serviceBlock && Number.isSafeInteger(state.requestSeq)) {
+      const planCorrection = draftCorrection(call,receipt,text,true);
+      return patch({...next,errorTool:call.name,errorCallSeq:call.seq},event,{
+        state:planCorrection ? 'needs_plan_revision' : 'blocked',workflowTurn:view.turn,
+        error:planCorrection?.issue || error,planCorrection,evidenceWork:undefined});
+    }
     return patch({...next,errorTool:call.name,errorCallSeq:call.seq},event,reason
       ? {state:'blocked',workflowTurn:view.turn,error,serviceBlock:{tool:call.name,reason:error}}
-      : {error:view.serviceBlock?.reason || error});
+      : {error:view.serviceBlock?.reason || view.planCorrection?.issue || error});
   }
   if(!receipt || typeof receipt !== 'object') return next;
   if(call.name==='benchforge_pipeline_run' && receipt.preflight_only===true) {
@@ -104,6 +126,8 @@ export function projectToolResult(state, event) {
   }
   // Draft preflight cannot overwrite an active stage, run or review.
   if(call.name==='benchforge_pipeline_plan' && receipt.state!=='planned') {
+    if (draft && receipt.state==='needs_plan_revision' && view.review &&
+        !releasedReviewStates.has(view.review.state)) return next;
     if(receipt.state==='needs_execution_repair') return patch(next,event,{
       state:'needs_repair',stage:receipt.stage || view.stage,plan:receipt.plan || view.plan,
       run:receipt.run || view.run,error:receipt.error || '',workflowTurn:view.turn,
@@ -180,11 +204,15 @@ export function projectToolResult(state, event) {
     boundRunStatus(call.workspace,receipt,view.run,view.plan);
   const changes = {workspace:call.workspace,active:activated || view.active};
   if (call.name==='benchforge_pipeline_plan') {
+    changes.planCorrection = draft && !view.review && Number.isSafeInteger(state.requestSeq) &&
+      receipt.state==='needs_plan_revision' ? draftCorrection(call,receipt,text,false) : undefined;
+    if (view.planCorrection && receipt.state==='validated') changes.error='';
     changes.evidenceWork=receipt.state==='needs_plan_revision' &&
+      (!draft || !Number.isSafeInteger(state.requestSeq) || changes.planCorrection) &&
       receipt.evidence_work?.schema==='benchforge.evidence-work/v1' ? receipt.evidence_work : undefined;
-    if (changes.evidenceWork) {
+    if (changes.evidenceWork || changes.planCorrection) {
       changes.stage='S1';
-      changes.error=(receipt.issues || []).join('\n').slice(0,700);
+      changes.error=changes.planCorrection?.issue || (receipt.issues || []).join('\n').slice(0,700);
     }
   }
   if (view.serviceBlock && !receipt.error && receipt.state &&
@@ -197,7 +225,7 @@ export function projectToolResult(state, event) {
     changes.error='';
   }
   if (receipt.error) {next.errorTool=call.name;next.errorCallSeq=call.seq;changes.error=String(receipt.error).slice(0,700);}
-  else if (state.errorTool===call.name && call.seq>state.errorCallSeq &&
+  else if (!changes.planCorrection && state.errorTool===call.name && call.seq>state.errorCallSeq &&
       !['failed','error','rejected'].includes(receipt.state || receipt.status)) {
     next.errorTool='';changes.error='';
   }
@@ -268,6 +296,7 @@ export function projectToolResult(state, event) {
   if(receipt.decision?.schema==='benchforge.decision/v2') {
     const work=receipt.decision.recovery_work;
     changes.decision=receipt.decision;
+    changes.awaitingFirstDecision=undefined;
     if ((call.name==='benchforge_pipeline_run' || recoveredStatus || handoffStatus || runCompleted) && view.productionStartedAt) {
       const progress = receiptProgress(view.productionProgress, receipt.decision, event.time);
       if (progress) changes.productionProgress = progress;
@@ -313,7 +342,7 @@ export function projectToolResult(state, event) {
     delete next.captureRun;
     next.retainedProgress={};
     if(receipt.review_revision?.kind==='new_task') changes.pendingCaptures=[];
-    Object.assign(changes,{run:'',completed:0,total:receipt.total_steps || 4,delivered:false,capture_budget:null});
+    Object.assign(changes,{run:'',awaitingFirstDecision:undefined,completed:0,total:receipt.total_steps || 4,delivered:false,capture_budget:null});
     const started = newUserRound && event.data.meta?.benchforgeReceipt?.runner_start;
     if (started && executionStages.has(started.stage) && executionStates.has(started.state) &&
         sameWorkspacePath(call.workspace, started.resume?.plan, receipt.plan) &&
@@ -323,7 +352,7 @@ export function projectToolResult(state, event) {
       next.planReview=snapshot;
       const nextReview = reviewSnapshot(started.stage_review, null);
       Object.assign(changes,{run:started.run,stage:started.stage,state:started.state,
-        lastTool:'benchforge_pipeline_run',
+        lastTool:'benchforge_pipeline_run',awaitingFirstDecision:true,
         review:nextReview?.stage === started.stage ? nextReview : null});
     }
   }

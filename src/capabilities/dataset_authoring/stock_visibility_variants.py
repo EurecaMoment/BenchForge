@@ -176,20 +176,65 @@ def _contained(row, inner):
     return bool(np.all(low >= inner[0]-1e-7) and np.all(high <= inner[1]+1e-7))
 
 
+def _evaluation_views(capture):
+    from capabilities.dataset_authoring.observation_inputs import references
+
+    record = capture.record
+    presentation = record.get('question_presentation') or record.get('question_spec') or {}
+    if 'observation_inputs' in record and not {'image_display', 'observation_inputs'}.intersection(presentation):
+        presentation = {**presentation, 'observation_inputs': record['observation_inputs']}
+    packet = {**record, 'question_presentation': presentation}
+    return [ref['index'] for ref in references(packet)
+            if ref['source'] == 'media' and ref['representation'] == 'image']
+
+
+def visible_containment_targets(capture, *, indices=None):
+    from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, PublicInputGap
+    from capabilities.dataset_authoring.native_primitives import solid_box_targets
+    from capabilities.dataset_authoring.native_primitives import visible_targets
+
+    if indices is None:
+        indices = _evaluation_views(capture)
+    containers = container_targets('C68-T02', capture.entities())
+    solids = solid_box_targets(capture, ['object'], {})
+    available = {}
+    for role, targets in (('object', solids), ('container', containers)):
+        try:
+            available[role] = visible_targets(capture, targets, indices)
+        except EvidenceDependencyError as error:
+            if set(indices) == set(range(len(capture.media))):
+                raise
+            visible_targets(capture, targets, range(len(capture.media)))
+            raise PublicInputGap(['rgb'], f'Include a certified evaluation view showing the {role}') from error
+    return available
+
+
 def full_containment(capture, p):
+    from capabilities.dataset_authoring.evidence_dependency import ParameterError
+
     entities = capture.entities()
     require_container_source('C68-T02', entities)
+    available = visible_containment_targets(capture)
+    for role, targets in available.items():
+        if p[role] not in targets:
+            raise ParameterError(role, f'Choose a visible {role} in the bound observations or select another '
+                                 'certified view. Available IDs: ' + ', '.join(targets[:6]),
+                                 actual=p[role], candidates=targets[:6])
     inner = _interior(entity(entities, p['container']))
     return {'value': _contained(entity(entities, p['object']), inner)}
 
 
 def container_members(capture, p):
+    from capabilities.dataset_authoring.evidence_dependency import PublicInputGap
+
     entities = capture.entities()
     require_container_source('C68-T03', entities)
     inner = _interior(entity(entities, p['container']))
     indices = p['views']
     if not isinstance(indices, list) or len(set(indices)) < 2:
         raise ValueError('Supply multiple distinct public view indices')
+    if not set(indices) <= set(_evaluation_views(capture)):
+        raise PublicInputGap(['rgb'], 'Include each declared container view in the evaluation packet')
     views = [capture.view(index) for index in indices]
     if any(not any(visible(view, key) for view in views) for key in entities):
         raise ValueError('Show the container and every candidate in the public views')

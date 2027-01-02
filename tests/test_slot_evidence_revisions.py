@@ -134,6 +134,217 @@ def test_exact_repair_scope_uses_pinned_admissions_and_expands_groups(count, mis
     assert task['scope']['recheck_set'] == {'route': ['goal:1', *task['scope']['write_set']['route']]}
 
 
+def test_combined_replay_uses_certified_write_set_and_preserves_admitted_sibling(tmp_path):
+    from pipelines.benchmark.execution.documents import RunDocuments
+    from pipelines.benchmark.execution.targeted_replay import prepare_replay
+
+    plan, _ = allocation(2)
+    plan['assessment'] = {'dataset': {}}
+    plan['steps'].insert(0, {'id': 'collect', 'uses': 'collection.validate'})
+    receipt, original = source_receipt(tmp_path, [{'id': 'route', 'task_id': 'task'}] * 2)
+    source = tmp_path / 's4.jsonl'
+    jsonl(source, original)
+    links = {f'goal:{i}': dict(row, record=i, admitted=i == 1)
+             for i, row in enumerate(receipt['measurement_feasibility']['rows'], 1)}
+    result = {'stage': 'S4', 'state': 'needs_input', 'accepted_collection': receipt['evidence'],
+              'evidence': str(source), 'submitted_evidence': str(source), 'evidence_version': file_version(source),
+              'slot_reservations': links, 'items': 1, 'shortfall': {'route': 1},
+              'repair_stalled': {'reroute_available': True}}
+    task = {'step': 'questions', 'target_step': 'questions', 'operation': 'revise_execution_plan',
+            'scope': {'rows': [2], 'evidence_rows': ['row-1', 'row-2']},
+            'source_replacement': {'step': 'collect'}, 'completion': {'source_replacement': {'step': 'collect'}}}
+    state = {'steps': {'questions': {'state': 'needs_input', 'result': result},
+                       'collect': {'state': 'completed', 'result': receipt}},
+             'decision': {'recovery_work': {'tasks': [task]}}}
+    scope_measurements(plan, state, [task], lambda *_: {})
+    assert task['scope']['evidence_rows'] == ['row-2']
+    jsonl(tmp_path / 'replace.jsonl', [{'template_id': 'route', 'replaces_evidence_row_id': 'row-2',
+                                       'provenance': {'task_id': 'new', 'revision': 0}, 'media': ['other.png']}])
+    jsonl(tmp_path / 'edit.jsonl', [{'slot_id': 'goal:2', 'evidence_row_id': 'row-2', 'question': 'New?'}])
+    request = {'step': 'collect', 'evidence': 'replace.jsonl', 'question_evidence': 'edit.jsonl'}
+    documents = RunDocuments(tmp_path, project=False)
+    task['scope']['evidence_rows'].append('row-1')
+    with pytest.raises(ValueError, match='admitted S4'):
+        prepare_replay(plan, state, request, tmp_path, documents)
+    task['scope']['evidence_rows'].remove('row-1')
+    changes = prepare_replay(plan, state, request, tmp_path, documents)
+    one, two = rows(changes['question_evidence_by_step']['questions'])
+    assert one == dict(original[0], slot_id='goal:1')
+    assert two['slot_id'] == 'goal:2' and two['question'] == 'New?'
+    assert rows(changes['evidence_by_step']['collect'])[0]['row_id'] == 'row-1'
+    assert state['targeted_replays'][0]['replaced_evidence_rows'] == ['row-2']
+
+
+@pytest.mark.parametrize('with_patch', [False, True])
+@pytest.mark.parametrize('retained', [False, True])
+def test_whole_source_ledger_preserves_admitted_question_before_invalidation(tmp_path, with_patch, retained):
+    from pipelines.benchmark.execution.documents import RunDocuments
+    from pipelines.benchmark.execution.recovery_tasks import scoped_step_tasks
+    from pipelines.benchmark.execution.targeted_replay import prepare_replay
+
+    plan, _ = allocation(2)
+    plan['assessment'] = {'dataset': {}}
+    plan['steps'].insert(0, {'id': 'collect', 'uses': 'collection.validate'})
+    receipt, questions = source_receipt(tmp_path, [{'id': 'route', 'task_id': 'task'}] * 2)
+    documents = RunDocuments(tmp_path / 'run', project=False)
+    ledger = tmp_path / 'partial.jsonl'
+    jsonl(ledger, [questions[0], {'template_id': 'route', 'invalid': True}])
+    link = dict(receipt['measurement_feasibility']['rows'][0], record=1, admitted=True)
+    result = {'stage': 'S4', 'state': 'needs_input', 'accepted_collection': receipt['evidence'],
+              'items': 1, 'required_items': 2, 'shortfall': {'route': 1},
+              'evidence': str(ledger), 'submitted_evidence': str(ledger), 'evidence_version': file_version(ledger),
+              'slot_reservations': {'goal:1': link},
+              'issues': [{'record': 2, 'template_id': 'route', 'check': 'collection_binding',
+                          'dependency': {'kind': 'native_container_geometry'}}]}
+    if retained:
+        saved = '.step-receipts/' + '2' * 32 + '.json'
+        documents.save(saved, {'result': result})
+        result = {**result, 'items': 0, 'shortfall': {'route': 2}, 'slot_reservations': {},
+                  'retained_questions': {'items': 1, 'receipt': saved}}
+    state = {'steps': {'questions': {'state': 'needs_input', 'result': result},
+                       'collect': {'state': 'completed', 'result': receipt}},
+             'bindings': {'question_evidence_by_step': {'questions': str(ledger)}}}
+    task, = scoped_step_tasks(plan['steps'][1], result, plan, state, documents)
+    scope_measurements(plan, state, [task], lambda *_: {})
+    assert task['operation'] == 'replace_collection_evidence' and not task['scope']['evidence_rows']
+    state['decision'] = {'recovery_work': {'tasks': [task]}}
+    first, second = rows(receipt['evidence'])
+    replacement = dict(second, media=['new.png'])
+    path = tmp_path / 'revised.jsonl'
+    request = {'step': 'collect', 'evidence': str(path)}
+    if with_patch:
+        request['question_evidence'] = 'update.jsonl'
+        jsonl(tmp_path / 'update.jsonl', [{'slot_id': 'goal:2', 'evidence_row_id': 'row-2', 'question': 'New?'}])
+    for invalid in ([replacement], [dict(first, media=['changed.png']), replacement], [first, first, replacement]):
+        jsonl(path, invalid)
+        with pytest.raises(ValueError, match='admitted S4'):
+            prepare_replay(plan, state, request, tmp_path, documents)
+        assert state['bindings']['question_evidence_by_step']['questions'] == str(ledger)
+        assert 'questions' in state['steps'] and 'targeted_replays' not in state
+    jsonl(path, [replacement, first])
+    if not retained:
+        result['source_versions'] = {str(tmp_path / 'unavailable.png'): [1, 1]}
+        with pytest.raises(ValueError, match='admitted S4'):
+            prepare_replay(plan, state, request, tmp_path, documents)
+        assert state['bindings']['question_evidence_by_step']['questions'] == str(ledger)
+        assert 'questions' in state['steps'] and 'targeted_replays' not in state
+        result.pop('source_versions')
+    changes = prepare_replay(plan, state, request, tmp_path, documents)
+    staged = rows(changes['question_evidence_by_step']['questions'])
+    assert [row['slot_id'] for row in staged] == (['goal:1', 'goal:2'] if with_patch else ['goal:1'])
+    assert staged[0]['provenance'] == questions[0]['provenance']
+    if with_patch:
+        assert staged[1]['question'] == 'New?'
+    assert changes['evidence_by_step']['collect'] == str(path)
+
+
+@pytest.mark.parametrize('retain', [False, True])
+def test_replan_after_early_rejection_resolves_only_vacant_certified_slots(tmp_path, retain):
+    from pipelines.benchmark.execution.documents import RunDocuments
+    from pipelines.benchmark.execution.recovery_tasks import scoped_step_tasks
+    from pipelines.benchmark.execution.targeted_replay import prepare_replay
+
+    count = 2 if retain else 1
+    plan, _ = allocation(count)
+    plan['assessment'] = {'dataset': {}}
+    plan['evidence_supply'] = {'route': {'minimum_views': 1}}
+    plan['steps'].insert(0, {'id': 'collect', 'uses': 'collection.validate'})
+    receipt, original = source_receipt(tmp_path, [{'id': 'route', 'task_id': 'task'}] * count)
+    documents = RunDocuments(tmp_path / 'run', project=False)
+    result = {'stage': 'S4', 'state': 'needs_input', 'accepted_collection': receipt['evidence'],
+              'items': 0, 'required_items': count, 'shortfall': {'route': count},
+              'issues': [{'check': 'instance_quota', 'template_id': 'route'}],
+              'repair_stalled': {'reroute_available': True}}
+    earlier = {}
+    if retain:
+        ledger = tmp_path / 'saved.jsonl'
+        jsonl(ledger, original[:1])
+        row = receipt['measurement_feasibility']['rows'][0]
+        earlier = dict(result, items=1, evidence=str(ledger), submitted_evidence=str(ledger),
+                       evidence_version=file_version(ledger), shortfall={'route': 1},
+                       slot_reservations={'goal:1': dict(row, record=1, admitted=True)})
+        saved = '.step-receipts/' + '1' * 32 + '.json'
+        documents.save(saved, {'result': earlier})
+        result['retained_questions'] = {'items': 1, 'receipt': saved}
+        result['issues'].append({'record': 1, 'evidence_row_id': 'row-1',
+                                 'dependency': {'kind': 'native_episode'}, 'check': 'native_episode'})
+    state = {'steps': {'questions': {'state': 'needs_input', 'result': result},
+                       'collect': {'state': 'completed', 'result': receipt}}}
+    task, = scoped_step_tasks(plan['steps'][1], result, plan, state, documents)
+    assert task['source_replacement']['step'] == 'collect'
+    task['completion']['source_replacement'] = task['source_replacement']
+    scope_measurements(plan, state, [task], lambda *_: {}, retained_inputs={'questions': earlier})
+    assert task['scope']['write_set'] == {'route': [f'goal:{count}']}
+    assert task['scope']['evidence_rows'] == [f'row-{count}']
+    state['decision'] = {'recovery_work': {'tasks': [task]}}
+    replacement = {'template_id': 'route', 'provenance': {'task_id': 'new', 'revision': 0},
+                   'media': ['other.png'], 'replaces_evidence_row_id': f'row-{count}'}
+    jsonl(tmp_path / 'replace.jsonl', [replacement])
+    request = {'step': 'collect', 'evidence': 'replace.jsonl'}
+    if retain:
+        task['scope']['evidence_rows'].append('row-1')
+        with pytest.raises(ValueError, match='admitted S4'):
+            prepare_replay(plan, state, request, tmp_path, documents)
+        task['scope']['evidence_rows'].pop()
+    changes = prepare_replay(plan, state, request, tmp_path, documents)
+    assert state['targeted_replays'][0]['replaced_evidence_rows'] == [f'row-{count}']
+    if retain:
+        saved_row, = rows(changes['question_evidence_by_step']['questions'])
+        assert saved_row['slot_id'] == 'goal:1' and saved_row['evidence_id'] == 'proof-1'
+
+
+def test_rejected_draft_sharing_a_pinned_source_can_choose_unclaimed_rows(tmp_path):
+    from pipelines.benchmark.execution.documents import RunDocuments
+    from pipelines.benchmark.execution.recovery_tasks import readiness_tasks
+    from pipelines.benchmark.execution.targeted_replay import prepare_replay
+
+    plan, _ = allocation(3)
+    plan['assessment'] = {'dataset': {}}
+    plan['evidence_supply'] = {'route': {'minimum_views': 1}}
+    plan['steps'].insert(0, {'id': 'collect', 'uses': 'collection.validate'})
+    receipt, original = source_receipt(tmp_path, [{'id': 'route', 'task_id': 'task'}] * 3)
+    ledger = tmp_path / 'partial.jsonl'
+    jsonl(ledger, [original[2], original[2]])
+    proof = receipt['measurement_feasibility']['rows']
+    result = {'stage': 'S4', 'state': 'needs_input', 'accepted_collection': receipt['evidence'],
+              'items': 1, 'required_items': 3, 'shortfall': {'route': 2},
+              'evidence': str(ledger), 'submitted_evidence': str(ledger), 'evidence_version': file_version(ledger),
+              'slot_reservations': {'goal:1': dict(proof[2], record=1, admitted=True),
+                                    'goal:2': dict(proof[2], record=2, admitted=False)},
+              'issues': [dict(proof[2], record=2, check='question_and_answer', issue='Check the marker.')],
+              'repair_stalled': {'reroute_available': True}}
+    state = {'steps': {'questions': {'state': 'needs_input', 'result': result},
+                       'collect': {'state': 'completed', 'result': receipt}}}
+    documents = RunDocuments(tmp_path / 'run', project=False)
+
+    def task_for_receipt():
+        task, = readiness_tasks(plan, state, documents=documents)
+        scope_measurements(plan, state, [task], lambda *_: {})
+        return task
+
+    proof.append(dict(proof[0]))
+    assert 'source_replacement' not in task_for_receipt()
+    proof.pop()
+    task = task_for_receipt()
+    proof.reverse()
+    assert task_for_receipt()['scope'] == task['scope']
+    assert task['completion']['source_replacement']['step'] == 'collect'
+    assert task['scope']['write_set'] == {'route': ['goal:2', 'goal:3']}
+    assert task['scope']['evidence_rows'] == ['row-1', 'row-2']
+    assert task['scope']['evidence_ids'] == ['proof-1', 'proof-2']
+    state['decision'] = {'recovery_work': {'tasks': [task]}}
+    replacement = {'template_id': 'route', 'provenance': {'task_id': 'new', 'revision': 0}, 'media': ['other.png']}
+    request = {'step': 'collect', 'evidence': 'patch.jsonl'}
+    jsonl(tmp_path / 'patch.jsonl', [dict(replacement, replaces_evidence_row_id='row-3')])
+    with pytest.raises(ValueError, match='outside the S3 write set'):
+        prepare_replay(plan, state, request, tmp_path, documents)
+    jsonl(tmp_path / 'patch.jsonl', [dict(replacement, replaces_evidence_row_id='row-1')])
+    changes = prepare_replay(plan, state, request, tmp_path, documents)
+    pinned, = rows(changes['question_evidence_by_step']['questions'])
+    assert pinned['slot_id'] == 'goal:1' and pinned['evidence_id'] == 'proof-3'
+    assert state['targeted_replays'][0]['replaced_evidence_rows'] == ['row-1']
+
+
 def test_frozen_slot_identity_survives_reordering_and_disallows_repeated_claims():
     plan, assignment = allocation(2)
     batches = {'first': {'route': 1}, 'second': {'route': 1}}

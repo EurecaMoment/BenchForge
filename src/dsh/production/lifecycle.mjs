@@ -7,6 +7,7 @@ import {currentReviewSnapshot, reviewSnapshot, reviewNotice, reviewChanges} from
 import {sameWorkspacePath} from './receipts.mjs';
 import {presentationPatch, recoveryUsage, repairSample, sourceReplayGuidance, sourceReplays} from './recovery_input.mjs';
 import {recoveryKey, recoveryAttemptKey} from './projection.mjs';
+import {createReceiptWatch, pendingPlanCorrection, receiptAction, watchableExecution} from './receipt_watch.mjs';
 
 const releasedReviewStates = ['elapsed', 'continued'];
 const releasedOrApprovedReviewStates = ['elapsed', 'continued', 'approved'];
@@ -58,7 +59,21 @@ function recoveryPriority(view, work, rounds, key) {
   return {submitted, outstanding:{...work,tasks}};
 }
 
-export function recoveryInstruction(work, view, submitted) {
+// A delivered suggestion is not an attempted source. Rotate suggestions across
+// expired leases while the backend alone decides what has been verified.
+function sourceOffers(task, lease, maxRecoveries) {
+  const available = new Map();
+  for (const action of task.completion?.source_actions ?? []) {
+    const args = action.arguments ?? {};
+    const identity = JSON.stringify([action.tool,action.operation,
+      args.task_id ? [args.task_id,args.revision] : args]);
+    if (!lease?.offered?.includes(identity)) available.set(identity, action);
+  }
+  const rounds = Math.max(1,maxRecoveries-(lease?.issued ?? 0));
+  return [...available].slice(0,Math.min(8,Math.ceil(available.size / rounds)));
+}
+
+export function recoveryInstruction(work, view, submitted, offers=[]) {
   if (view?.decision?.next_action === 'dispatch' && view.decision.ready?.length) {
     return 'The runner has ready steps (' + view.decision.ready.slice(0,8).join(', ') +
       '). Resume benchforge_pipeline_run on the existing run ' + view.run +
@@ -100,7 +115,7 @@ export function recoveryInstruction(work, view, submitted) {
     const alternatives = sourceReplays(completion).map(route => {
       const replay = {step:route.step};
       for (const field of route.requires) replay[field] = '<revised JSONL path>';
-      return route.operation + ' for ' + route.items.slice(0, 4).join(', ') +
+      return route.operation + ' for ' + (route.items.length ? route.items.slice(0, 4).join(', ') : 'the affected slots') +
         (route.items.length > 4 ? ' (see full items)' : '') + ' via bindings.replay_deficient_step=' + JSON.stringify(replay);
     });
     if (alternatives.length) target += '. Available upstream repairs: ' + alternatives.join(' or ');
@@ -126,7 +141,11 @@ export function recoveryInstruction(work, view, submitted) {
         '. Continue with remaining S2 sources in groups of up to eight. A preview requires actual execution and registration.';
     }
     const sources = completion.source_actions || [];
-    if (sources.length) {
+    if (offers.length) {
+      preview += ' Additional authorized candidates: '+JSON.stringify(offers.map(([,action])=>action))+
+        '. Check the original evidence and choose the most promising source or another authorized option. '+
+        'Preserve accepted work. An offered source is unverified until a formal check succeeds.';
+    } else if (sources.length) {
       const source = sources[(submitted || 0) % sources.length];
       preview += ' Candidate ' + source.operation + ' via ' + source.tool + ' ' + JSON.stringify(source.arguments) +
         '. Choose among the authorized alternatives in completion.source_actions. Reuse accepted rows.';
@@ -204,7 +223,7 @@ const productionNotices=new Set(['benchforge/production-resume','benchforge/prod
 /** Create a production task lifecycle controller to coordinate review, stop/resume, notification deduplication, and host unloading per session. */
 export function createProductionLifecycle({projection,table,agents,readReview,advanceReview=readReview,createMessage,restoreAgent=async()=>undefined,reconcileCaptures=async()=>{},hasPendingWait=()=>false,reconcileRetained=async()=>{},waitingForCapture=()=>false,waitingForScenes=()=>false,waitingForPreparation=()=>false,captureBudget=()=>null,now=Date.now,
   schedule=(fn,delay)=>setTimeout(fn,delay),unschedule=clearTimeout,onError=()=>{},canDrive=()=>true,canDriveId=()=>true,
-  onRecoveryQuiet=()=>{},onRecoveryExhausted=()=>{},onRecoveryUnclaimed=()=>{},canReassign=()=>false,
+  onRecoveryQuiet=()=>{},onRecoveryExhausted=()=>{},onRecoveryUnclaimed=()=>{},canReassign=()=>false,readExecution,
   maxStopRecoveries=2,maxStopsWithoutProgress=8}) {
   const timers=new Map(), recoveryTimers=new Map(), queues=new Map(), reminders=new Map(), checks=new Map();
   const retryTimers = new Map();
@@ -235,8 +254,9 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       controller.abort(signal.reason);
       if(timers.has(agent.id))unschedule(timers.get(agent.id));
       timers.delete(agent.id);
-      if(signal.reason?.kind!=='disposed'&&!disposed)void serialized(agent.id,async()=>{
+      if(!['disposed','parent'].includes(signal.reason?.kind)&&!disposed)void serialized(agent.id,async()=>{
         const record=table.get(agent.id);
+        watch.arm(agent.id,null);
         if(record)await table.put(agent.id,{...record,suspended:true,suspensionReason:'user_cancelled'});
       }).catch(error=>{if(!disposed)onError(error);});
     };
@@ -253,6 +273,124 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
   const inbox = agent => [...(agent.inbox?.nextTurn || []), ...(agent.inbox?.nextStep || [])];
   function pendingNotice(agent,key) {
     return inbox(agent).some(message=>message.source?.noticeKey===key);
+  }
+  const watch = createReceiptWatch({table, agents, restoreAgent, canDriveId, canDrive, readExecution,
+    onError, now, schedule, unschedule, signal:lifetime.signal, stateOf:agent=>projection.stateOf(agent.session),
+    busy:(agent,view)=>inbox(agent).length || hasPendingWait(agent) || waitingForWork(agent,view),
+    onCurrent:resumeRecovery, wake:notifyReceipt, resumeRequest, adoptReview, onDeferred:resumeDeferred});
+
+  function resumeDeferred(agent, view) {
+    const due = Date.parse(view.decision.due_at);
+    const key = [agent.id,view.run,view.decision.state_rev,due].join('/');
+    if (pendingNotice(agent,key) || projection.stateOf(agent.session).notices.includes(key)) return;
+    agent.followup(notice('benchforge/production-continue',key,
+      'A deferred shard can be checked now. Resume the same run from the latest receipts and reuse accepted work.',
+      {receiptVersion:receiptVersion(view)}));
+  }
+
+  // An independent worker may have opened a timed gate after the last local
+  // tool result. Transfer its verified identity to the regular review timer.
+  async function adoptReview(agent, view, receipt) {
+    const review = reviewSnapshot(receipt,null);
+    if (!review) return false;
+    return serialized(agent.id,async()=>{
+      const prior = table.get(agent.id);
+      if (disposed || !canDrive(agent) || !prior?.wake || prior.suspended ||
+          viewOf(agent).revision !== view.revision || agent.status !== 'idle' || inbox(agent).length) return false;
+      const record = {...prior,revision:view.revision,review,key:agent.id+':'+review.review_id,
+        workflowState:'waiting_user',waitState:'review',wake:undefined};
+      await table.put(agent.id,record);
+      watch.arm(agent.id,record);
+      if (checks.get(agent.id)?.controller.signal.aborted && ['disposed','parent'].includes(view.stopReason))
+        checks.delete(agent.id);
+      arm(agent.id,record);
+      return true;
+    });
+  }
+
+  function resumeRequest(agent, requestSeq) {
+    const {view,notices,planAttempts=0,requestSettings} = projection.stateOf(agent.session);
+    if (view.stopReason!=='gateway_busy' && pendingPlanCorrection(view)) {
+      if (planAttempts>=maxStopRecoveries) return;
+      const key = JSON.stringify(['benchforge/plan-correction',agent.id,requestSeq])+':'+(planAttempts+1);
+      if (notices.includes(key) || pendingNotice(agent,key)) return;
+      const work=view.evidenceWork;
+      const target=requestSettings?.target_items ?? work?.target_items;
+      const source=view.planCorrection.source;
+      const actions=work?.actions.filter(row=>row.operation!=='validate_revised_plan') ?? [];
+      const validate=work?.actions.find(row=>row.operation==='validate_revised_plan');
+      const instruction=[
+        'The S1 plan still needs correction. Latest planner diagnostic: '+view.planCorrection.issue,
+        'Preserve the user’s quantity contract'+(target ? ' (target_items='+target+')' : '')+
+          ', requested measurements, quality checks and scene permissions. Correct only the invalid draft fields.',
+        source && 'Use the saved authoring source '+source+'.',
+        work && !work.allow_new_scenes && 'Use only authorized saved revisions.',
+        work?.tasks.length && 'Outstanding evidence tasks: '+JSON.stringify(work.tasks.slice(0,4)),
+        actions.length && 'Choose a compatible authorized action: '+JSON.stringify(actions.slice(0,8)),
+        'Validate the revised draft with benchforge_pipeline_plan '+
+          JSON.stringify(validate?.arguments ?? {validate_only:true})+
+          '. Submit the validated draft through the normal review. Do not repeat an unchanged rejection. '+
+          'If no compliant revision is available, report the specific blocker and stop.',
+      ].filter(Boolean).join('\n');
+      agent.followup(notice('benchforge/production-continue',key,instruction,
+        {requestSeq,planCorrectionSeq:view.planCorrection.seq}));
+      return;
+    }
+    const key = JSON.stringify(['benchforge/request', agent.id, requestSeq]);
+    const attempts = notices.filter(value=>value.startsWith(key+':')).length;
+    if (attempts >= maxStopRecoveries) {
+      onError(new ProductionIncompleteError('Gateway retries exhausted for '+key));
+      return;
+    }
+    agent.followup(notice('benchforge/production-continue', key+':'+(attempts+1),
+      'Model capacity was temporarily unavailable during planning. Continue the existing production request. '+
+      'Check the latest plan and tool receipts before resuming. Reuse any accepted work.',
+      {newRequest:true,requestSeq}));
+  }
+
+  function notifyReceipt(agent, view, decision) {
+    const phase = view.state === 'completed' ? 'benchforge/presentation' : 'benchforge/execution';
+    const key = JSON.stringify([phase, agent.id, view.run, decision.contract_rev,
+      decision.state_rev, decision.next_action]);
+    const {notices} = projection.stateOf(agent.session);
+    const attempts = notices.filter(value=>value.startsWith(key+':')).length;
+    const terminal = ['failed','released'].includes(decision.next_action);
+    if (attempts >= maxStopRecoveries) {
+      // A delivered notice proves neither a failed submission nor a missing
+      // status read. Keep observing nonterminal runs for a new revision.
+      if (reminders.get(agent.id)?.receiptLimit !== key) {
+        reminders.set(agent.id,{...reminders.get(agent.id),receiptLimit:key});
+        onError(new ProductionIncompleteError('Receipt reminder limit for '+view.run+' at '+decision.state_rev));
+      }
+      return !terminal;
+    }
+    const instruction = {
+      dispatch:'Resume ready steps with benchforge_pipeline_run using the existing bindings. Retain the revised draft.',
+      wait:'Respect the deferred retry time in the returned decision. Keep the existing run.',
+      await_receipt:'Keep pending work running. Let the host track its receipts.',
+      failed:'Report the terminal failure and its recorded causes. Preserve all receipts and stop.',
+      released:'Confirm release and present the existing delivery. Keep all frozen items.',
+    };
+    const action = instruction[decision.next_action] ??
+      'Use the current decision and outstanding tasks. Reuse committed work and confirm release before presenting.';
+    agent.followup(notice('benchforge/production-continue',key+':'+(attempts+1),
+      'The host verified execution revision '+decision.state_rev+' ('+decision.next_action+'). '+
+      'Read benchforge_pipeline_status for '+view.run+' before continuing. '+action,
+      {receiptVersion:receiptVersion(view), ...(decision.next_action==='released' && {completedDelivery:true})}));
+    return true;
+  }
+
+  /** Persist the final projection even if the turn stopped between a tool
+   * result and the next pre-step. A paused or newer request always wins. */
+  async function trackReceipt(agent) {
+    if (disposed || !canDrive(agent) || agent.session.header?.origin==='subagent') return;
+    const view = viewOf(agent);
+    const prior = table.get(agent.id);
+    if ((!readExecution && !pendingPlanCorrection(view)) || !watchableExecution(view)) return;
+    if (prior?.suspended && !(prior.suspensionReason==='completed' && view.stopReason==='gateway_busy') &&
+        !(prior.suspensionReason==='needs_plan_revision' && pendingPlanCorrection(view))) return;
+    const record = await observe(agent);
+    if (record?.wake) watch.arm(agent.id,record);
   }
 
   function handledRelease(agent,state,record) {
@@ -312,6 +450,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     return serialized(agent.id,async()=>{
       const view=viewOf(agent);
       const prior=table.get(agent.id);
+      if (!view.review && prior?.review && prior.waitState==='review' && prior.revision===view.revision &&
+          prior.run===view.run && prior.plan===view.plan) return prior;
       let current=null;
       if(view.review && view.state!=='completed') {
         const readSignal=AbortSignal.any([signal,AbortSignal.timeout(3000)]);
@@ -343,7 +483,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       // Tool-result projections can predate a backend round or user control.
       // Never replace the authoritative deadline with that older snapshot.
       const blocked=Boolean(view.serviceBlock) || ['paused','needs_input','superseded'].includes(current?.state) ||
-        ['needs_plan_revision','failed','completed'].includes(view.state);
+        view.state==='needs_plan_revision' && !pendingPlanCorrection(view) || view.state==='failed' ||
+        view.state==='completed' && view.stopReason!=='gateway_busy';
       if(view.serviceBlock || (blocked && !recoverableStageWork(view,current) && review?.state!=='check_failed') ||
           exhaustedCapture(agent,view)) record.suspended=true;
       if(record.suspended) record.suspensionReason = exhaustedCapture(agent,view) ? 'capture_exhausted' :
@@ -352,10 +493,12 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
         record.suspended=true;
         record.suspensionReason=prior.suspensionReason || 'user_cancelled';
       }
+      if (!record.suspended && !review) record.wake = watch.checkpoint(agent,view,prior);
       /** Ignore projection revision numbers when comparing if review content truly changed. */
       const stable=value=>JSON.stringify(value && {...value,revision:0});
       if(stable(prior)===stable(record))return {...record,reviewReceipt:current};
       await table.put(agent.id,record);
+      watch.arm(agent.id,record);
       signal?.throwIfAborted();
       if (releasedReviewStates.includes(review?.state) &&
           handledRelease(agent,projection.stateOf(agent.session),record)) disarm(agent.id);
@@ -401,6 +544,21 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       if(!agent||disposed||!canDrive(agent))return false;
       if(obsolete(agent))return retire();
       const state=projection.stateOf(agent.session),view=state.view;
+      if (!view.review && record.revision===view.revision && record.waitState==='review' &&
+          (releasedReviewStates.includes(review.state) || review.state==='check_failed')) {
+        await table.put(id,updated);
+        signal.throwIfAborted();
+        const key = review.state==='check_failed' ? record.key+':check-failed:'+review.revision : record.key;
+        if (!canDrive(agent) || viewOf(agent).revision!==view.revision || pendingNotice(agent,key) ||
+            state.notices.includes(key)) return false;
+        const message=notice('benchforge/production-continue',key,
+          'The background '+review.stage+' review returned '+review.state+
+          '. Read benchforge_pipeline_status for '+record.run+' and check benchforge_stage_review(action=status). '+
+          'Resume the same run only after the review passes. Repair failed checks using its diagnostics.',
+          {receiptVersion:receiptVersion(view)});
+        if(agent.status==='running')agent.steer(message);else agent.followup(message);
+        return true;
+      }
       if (exhaustedCapture(agent,view)) {
         await table.put(id,{...updated,suspended:true});return false;
       }
@@ -489,6 +647,11 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const authoritative=reviewSnapshot(observed?.reviewReceipt,view.review);
     const messages=decision.messages.filter(message=>{
       const {kind, review:queuedReview, noticeKey}=message.source || {};
+      if (kind==='benchforge/production-continue' && message.source.planCorrectionSeq!==undefined &&
+          (!pendingPlanCorrection(view) || message.source.requestSeq!==state.requestSeq ||
+           message.source.planCorrectionSeq!==view.planCorrection.seq || state.notices.includes(noticeKey))) return false;
+      if (kind==='benchforge/production-continue' && message.source.newRequest &&
+          message.source.requestSeq!==undefined && message.source.requestSeq!==state.requestSeq) return false;
       if (kind==='benchforge/production-continue' && message.source.independentWork &&
           (!independentWork(view) || authoritative && !releasedOrApprovedReviewStates.includes(authoritative.state) ||
            noticeKey!==independentKey(view) || state.notices.includes(noticeKey))) return false;
@@ -569,6 +732,9 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
   }
 
   function scheduleRetry(agent, view, {restored=false} = {}) {
+    // A backend-owned wait is checked outside model turns until it settles.
+    if (readExecution && (awaitingReceipt(view) || view.decision?.next_action==='wait') &&
+        watchableExecution(view)) return true;
     // A restored host may have missed the operation's terminal event. Recheck
     // once per outstanding set without using a changing state_rev as a wake-up.
     const waiting = Boolean(view.run && awaitingReceipt(view) &&
@@ -698,6 +864,9 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     }
     view={...view,...changes};
     const review=view.review;
+    // A single request-scoped timer owns a rejected pre-run draft. A live
+    // stop reminder here would compete with its idle or restarted owner.
+    if (pendingPlanCorrection(view)) return;
     if (!review && view.stage==='S1' && view.state==='needs_plan_revision' && view.evidenceWork?.actions.length) {
       const work=view.evidenceWork;
       const gaps=work.tasks.map(t=>[t.template_id,t.parameter,t.required,t.checked_sources,t.missing_geometry]);
@@ -827,7 +996,7 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     const entry={key,attempts};
     quietTimers.set(agent.id, entry);
     onRecoveryQuiet(agent, view);
-    entry.timer=schedule(() => {
+    entry.timer=schedule(async () => {
       if (quietTimers.get(agent.id)!==entry) return;
       quietTimers.delete(agent.id);
       if (disposed || !canDrive(agent) || agent.status!=='idle' || inbox(agent).length ||
@@ -855,7 +1024,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
         // inbox message or newer committed scope wins over this timer.
         const due = outstanding.tasks.filter(candidate=>claimFor(candidate))
           .sort((a,b)=>claimFor(a).at-claimFor(b).at);
-        const eligible = due.find(candidate=>claimFor(candidate).issued < maxStopRecoveries);
+        const eligible = due.find(candidate=>claimFor(candidate).issued < maxStopRecoveries ||
+          sourceOffers(candidate,claimFor(candidate),maxStopRecoveries).length);
         const oldest = eligible ?? due.at(-1);
         const remainingMs = oldest && claimFor(oldest).at + 90000 - now();
         if (remainingMs > 0) {
@@ -871,6 +1041,24 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
         task = eligible;
       }
       if (!task) {
+        // A worker may have committed while its parent was idle. Do not
+        // close that request against a stale local recovery projection.
+        if (readExecution) {
+          let receipt;
+          try {
+            receipt = await readExecution(agent,current,lifetime.signal);
+          } catch (error) {
+            if (!disposed) onError(error);
+            return;
+          }
+          if (disposed || !canDrive(agent) || agent.status !== 'idle' || inbox(agent).length ||
+              table.get(agent.id)?.suspended || hasPendingWait(agent) || waitingForWork(agent,current) ||
+              viewOf(agent).revision !== current.revision) return;
+          const action = receiptAction(current,receipt);
+          if (action === 'refresh') return notifyReceipt(agent,current,receipt.decision);
+          if (action === 'review') return adoptReview(agent,current,receipt.stage_review);
+          if (action !== 'current') return;
+        }
         reminders.set(agent.id,{...last,reported:next});
         onError(new ProductionIncompleteError('No matching recovery submission for '+current.run+
           ' at revision '+remaining.revision+'. Pending steps: '+remaining.tasks.map(task=>task.step).join(', ')));
@@ -879,13 +1067,15 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
       }
       reminders.set(agent.id,{...last,stop:key,attempts:attempts+1});
       const lease = claimFor(task);
-      const handoff = lease
-        ? JSON.stringify(['benchforge/recovery-handoff',key,recoveryAttemptKey(task),submitted,lease.issued+1])
+      const offers = sourceOffers(task,lease,maxStopRecoveries);
+      const handoff = lease || offers.length
+        ? JSON.stringify(['benchforge/recovery-handoff',key,recoveryAttemptKey(task),submitted,
+            (lease?.issued ?? 0)+1,offers.map(([id])=>id)])
         : handoffKey(task);
       agent.followup(notice('benchforge/production-continue',next,
         (lease ? 'The previous handoff ended without a committed submission. Check the current run and reuse any saved work. ' :
           'The queue has been reconciled. Prioritize this outstanding task and reuse any received drafts. ')+
-        recoveryInstruction({...remaining,tasks:[task]},current,submitted),
+        recoveryInstruction({...remaining,tasks:[task]},current,submitted,offers),
         {receiptVersion:receiptVersion(current), noticeKeys:[handoff]}));
     },15000);
     entry.timer?.unref?.();
@@ -899,8 +1089,15 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
 
   function resumeRecovery(agent, {endedSceneWait} = {}) {
     if (disposed || !canDrive(agent) || agent.status!=='idle' || agent.session.header?.origin==='subagent' ||
-        table.get(agent.id)?.suspended || inbox(agent).length) return;
-    const {view,notices,receiptProgressSeq,recoveryRounds}=projection.stateOf(agent.session);
+        inbox(agent).length) return;
+    const {view,notices,receiptProgressSeq,recoveryRounds,requestSeq,completedSeq}=projection.stateOf(agent.session);
+    if (readExecution && view.state==='completed' && !view.delivered && !(requestSeq>completedSeq) &&
+        ['error','parent'].includes(view.stopReason) && view.decision?.release_status==='released' &&
+        table.get(agent.id)?.suspensionReason!=='user_cancelled') {
+      notifyReceipt(agent,view,view.decision);
+      return;
+    }
+    if (table.get(agent.id)?.suspended) return;
     if (hasPendingWait(agent)) {
       const instruction=independentWork(view);
       if (!instruction || waitingForWork(agent, view)) return;
@@ -912,6 +1109,10 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     }
     if (awaitingReceipt(view)) {
       scheduleRetry(agent,view);
+      return;
+    }
+    if (view.state==='waiting' && view.decision?.next_action==='wait') {
+      scheduleRetry(agent,view,{restored:true});
       return;
     }
     const work=actionableRecovery(view);
@@ -941,6 +1142,8 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
   /** Reschedule checks for non-paused reviews after Agent recovery; do not directly drive work during the session composition phase. */
   async function resume(agent) {
     if(disposed || !canDrive(agent))return;
+    await trackReceipt(agent);
+    if(disposed || !canDrive(agent))return;
     if (scheduleRetry(agent, viewOf(agent), {restored:true})) return;
     recoverDisposedRun(agent);
     const record=table.get(agent.id);
@@ -952,8 +1155,11 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
   function start() {
     if(disposed)return;
     // Reconcile persisted/legacy windows immediately after host startup.
-    for(const [id,record] of table.entries())arm(id,{...record,
-      review:record.review && {...record.review,deadline:Math.min(record.review.deadline,now()/1000)}});
+    for(const [id,record] of table.entries()) {
+      watch.arm(id,record);
+      arm(id,{...record,
+        review:record.review && {...record.review,deadline:Math.min(record.review.deadline,now()/1000)}});
+    }
   }
   /** Explicitly resume session review suspension and immediately refresh the corresponding background state. */
   async function changed(id) {
@@ -965,9 +1171,10 @@ export function createProductionLifecycle({projection,table,agents,readReview,ad
     });
     return ready ? refresh(id,{force:true}) : false;
   }
-  return {observe,preStep,stopping,resume,resumeRecovery,start,refresh:changed,
+  return {observe,preStep,stopping,resume,resumeRecovery,start,trackReceipt,refresh:changed,
     /** Cancel all lifecycle tasks, remove listeners and timers, and wait for queued operations to complete. */
     async dispose(){disposed=true;lifetime.abort(new DOMException('Production lifecycle unloaded','AbortError'));
+      watch.dispose();
       for(const check of checks.values()){check.detach?.();check.controller.abort(lifetime.signal.reason);}checks.clear();
       for(const timer of [...timers.values(),...recoveryTimers.values()])unschedule(timer);
       for(const {timer} of retryTimers.values())unschedule(timer);

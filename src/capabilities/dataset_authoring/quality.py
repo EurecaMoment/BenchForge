@@ -65,10 +65,13 @@ class DuplicateOrderedChoice(AnswerInstructionError):
 
 
 def validate_choice(template, answer, presentation, *, parameters=None):
+    from capabilities.dataset_authoring.evidence_dependency import PublicInputGap
     from capabilities.dataset_authoring.measurement_roles import validate_public_roles
 
     try:
         validate_public_roles(template, parameters, presentation, answer)
+    except PublicInputGap:
+        raise
     except ValueError as error:
         raise AnswerInstructionError(str(error)) from error
     output = template.get('output_kind')

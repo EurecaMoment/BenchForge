@@ -197,7 +197,7 @@ async function checkS3Retry(t, {retryDelay, timeout, triggerByEvent = false}) {
       await new Promise(resolve => setTimeout(resolve, 25));
     assert.equal(advances, 1, warnings.join('\n'));
   } finally {
-    cleanup?.();
+    await cleanup?.();
   }
 }
 
@@ -290,7 +290,7 @@ async function checkReviewDispatch(result, restore = false) {
       assert.equal(advances,1);
     }
   } finally {
-    cleanup?.();
+    await cleanup?.();
     await fs.rm(root,{recursive:true,force:true});
   }
 }

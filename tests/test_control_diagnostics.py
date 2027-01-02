@@ -5,11 +5,35 @@ from types import SimpleNamespace
 import pytest
 
 from capabilities.dataset_authoring import production
+from capabilities.dataset_authoring.source_binding import fill_certified_derivation_source
 from capabilities.evaluation.benchmark import delivery_quality as quality
 from pipelines.benchmark.execution.delivery_contract import verify_package
 from pipelines.benchmark.execution.recovery_tasks import control_feedback, readiness_tasks
 from storage.artifacts import jsonl, read, write
 from tests.test_counterfactual_proofs import sample
+
+
+@pytest.mark.parametrize('recipe', ['plain text', ['steps'], False])
+def test_bad_derivations_are_role_local_and_repairable_in_sequence(sample, monkeypatch, recipe):
+    monkeypatch.setattr(quality, 'question_controls', lambda *args, **kwargs: {})
+    (sample.root / 'question_controls.json').unlink()
+    broken = {'changed': sample.record('chair'), 'invariant': sample.record('desk')}
+    for record in broken.values():
+        record['provenance']['derivation'] = recipe
+        with pytest.raises(ValueError, match='provenance.derivation must be an object'):
+            fill_certified_derivation_source(record, sample.templates[sample.tid], {}, sample.root)
+    report = sample.audit(broken)
+    issue = next(row for row in report['issues'] if row['check'] == 'template_controls')
+    assert issue['role_diagnostics'] == {
+        role: {'code': 'derivation', 'field': 'provenance.derivation'} for role in broken}
+    assert control_feedback(issue)['role_diagnostics'] == issue['role_diagnostics']
+    report = sample.audit({'invariant': sample.record('desk')})
+    issue = next(row for row in report['issues'] if row['check'] == 'template_controls')
+    assert issue['required'] == ['changed']
+    proof = report['control_proofs']['base']['invariant']
+    final = sample.audit({'changed': sample.record('chair')})
+    assert final['issues_by_check'] == {'independent_review': 1}
+    assert final['control_proofs']['base']['invariant'] == proof
 
 
 @pytest.mark.parametrize('malformed', [{}, {'code': ['private']}, {'code': 'private'},

@@ -3,7 +3,7 @@ import math
 
 from capabilities.dataset_authoring.evidence_dependency import ParameterError
 from capabilities.task_catalog.measurement_roles import (
-    BEAM, DEGREES, ENTITY, FRACTION, OBSTACLES, POINT, POLYGON,
+    BEAM, DEGREES, ENTITY, FRACTION, OBSTACLES, PIXEL, PIXEL_CHOICES, POINT, POLYGON,
     POLYGON_CHOICES, POSITION, REACH, TYPED_INPUTS, VIEW, VIEW_PAIR,
 )
 
@@ -47,6 +47,14 @@ def _obstacles(path, scene):
             raise ParameterError(field, 'Obstacle extent must be positive along every axis.')
 
 
+def check_pixel_bounds(field, value, size):
+    validate_operand(field, value, PIXEL)
+    width, height = size
+    if value[0] >= width or value[1] >= height:
+        raise ParameterError(field, f'Use a zero-based [column, row] inside the {width} x {height} public image.',
+                             actual=value)
+
+
 def check_view_index(key, value):
     if type(value) is not int or value < 0:
         raise ParameterError(key, VIEW, actual=value)
@@ -58,9 +66,13 @@ def validate_operand(key, value, expected):
         _coordinates(key, value, 3)
     elif expected == POINT:
         _coordinates(key, value, 2)
+    elif expected == PIXEL:
+        if (not isinstance(value, (tuple, list)) or len(value) != 2
+                or any(type(coordinate) is not int or coordinate < 0 for coordinate in value)):
+            raise ParameterError(key, PIXEL, actual=value)
     elif expected == POLYGON:
         _polygon(key, value)
-    elif expected == POLYGON_CHOICES:
+    elif expected in (POLYGON_CHOICES, PIXEL_CHOICES):
         from capabilities.dataset_authoring.route_graph import labeled_values
 
         try:
@@ -68,11 +80,12 @@ def validate_operand(key, value, expected):
         except ValueError as error:
             raise ParameterError(key, str(error), actual=value) from error
         if not options:
-            raise ParameterError(key, POLYGON_CHOICES, actual=value)
+            raise ParameterError(key, expected, actual=value)
         for identifier, polygon in options:
             if not isinstance(identifier, str) or not identifier.strip():
                 raise ParameterError(key, 'Use nonempty candidate IDs.', actual=identifier)
-            _polygon(f'{key}.{identifier}', polygon)
+            shape = PIXEL if expected == PIXEL_CHOICES else POLYGON
+            validate_operand(f'{key}.{identifier}', polygon, shape)
     elif expected == OBSTACLES:
         _obstacles(key, value)
     elif expected == VIEW:

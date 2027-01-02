@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 
+from capabilities.dataset_authoring.evidence_dependency import EvidenceDependencyError, ParameterError
 from capabilities.dataset_authoring.fixed_native import center, dominant_direction, entity, transform
 from capabilities.dataset_authoring.native_primitives import view_object
 from capabilities.dataset_authoring.stock_decision_variants import _choices, _ids
@@ -13,23 +14,46 @@ from capabilities.dataset_authoring.stock_finite_rules import fields
 _AXES = (('-X', '+X'), ('-Y', '+Y'), ('-Z', '+Z'))
 
 
-def _views(capture, indices):
-    if (not isinstance(indices, list) or len(indices) < 2 or any(type(i) is not int for i in indices)
-            or len(indices) != len(set(indices))):
-        raise ValueError('Require at least two distinct public view indices')
+def _views(capture, indices, field='views', *, hint=''):
+    available = len(capture.media)
+    if available < 2:
+        raise EvidenceDependencyError('Require at least two distinct public view indices.',
+                                      'public_view_binding', required=2, available=available)
+    if not isinstance(indices, list) or len(indices) < 2:
+        raise ParameterError(field, 'Require at least two distinct public view indices.' + hint, actual=indices)
+    for index, value in enumerate(indices):
+        if type(value) is not int or not 0 <= value < available:
+            raise ParameterError(f'{field}[{index}]', f'Use a zero-based integer in [0, {available - 1}]. '
+                                 'Keep calibration objects in separate public attachments.' + hint, actual=value)
+    if len(indices) != len(set(indices)):
+        raise ParameterError(field, 'Require at least two distinct public view indices.' + hint)
     views = [capture.view(i) for i in indices]
     origins = [transform(v['camera'])[3, :3] for v in views]
     if all(math.dist(origins[0], pos) <= 1e-5 for pos in origins[1:]):
-        raise ValueError('Require distinct calibrated camera centers')
+        raise EvidenceDependencyError('Require distinct calibrated camera centers.', 'public_view_binding',
+                                      selected=indices, available=available,
+                                      **({'checked_views': available} if len(indices) == available else {}))
     return views
 
 
-def _graph(capture, parameters):
+def _graph(capture, parameters, alternatives, shape):
     scene = fields(parameters['scene'], 'views objects')
-    views = _views(capture, scene['views'])
-    objects = _ids(scene['objects'])
+    # Describe the complete wire contract on the first shape failure. A
+    # calibration record, an entity description and an option are different
+    # from the indices or identifiers used by the solver.
+    contract = ('scene.views lists zero-based public media indices. scene.objects lists distinct entity ID '
+                f'strings. {alternatives} maps each option ID to {shape}.')
+    views = _views(capture, scene['views'], 'scene.views', hint=' ' + contract)
+    try:
+        objects = _ids(scene['objects'])
+    except ValueError as error:
+        raise ParameterError('scene.objects', contract, actual=scene['objects']) from error
     if len(objects) < 2:
-        raise ValueError('At least two objects are required')
+        raise ParameterError('scene.objects', 'At least two objects are required. ' + contract)
+    try:
+        choices = _choices(parameters[alternatives])
+    except ValueError as error:
+        raise ParameterError(alternatives, f'{error}. {contract}', actual=parameters[alternatives]) from error
     entities = capture.entities()
     classes = {}
     for name in objects:
@@ -43,7 +67,7 @@ def _graph(capture, parameters):
         delta = center(entities, a) - center(entities, b)
         relations[a, b] = dominant_direction(delta, _AXES)['label']
         relations[b, a] = dominant_direction(-delta, _AXES)['label']
-    return classes, relations
+    return classes, relations, choices
 
 
 def _unique(matches):
@@ -53,9 +77,10 @@ def _unique(matches):
 
 
 def descriptions(capture, p):
-    classes, relations = _graph(capture, p)
+    classes, relations, choices = _graph(capture, p, 'descriptions',
+                                        'a list of [subject, kind or signed axis, value or object] triples')
     matches = []
-    for key, facts in _choices(p['descriptions']).items():
+    for key, facts in choices.items():
         if not isinstance(facts, list) or not 2 <= len(facts) <= 4:
             raise ValueError('Declare two to four facts per description')
         answers = []
@@ -81,9 +106,10 @@ def descriptions(capture, p):
 
 
 def scene_graph(capture, p):
-    classes, relations = _graph(capture, p)
+    classes, relations, choices = _graph(capture, p, 'graphs',
+                                        'an object with nodes mapping IDs to kinds and [subject, axis, object] edges')
     matches = []
-    for key, graph in _choices(p['graphs']).items():
+    for key, graph in choices.items():
         fields(graph, 'nodes edges')
         nodes, edges = graph['nodes'], graph['edges']
         if not isinstance(nodes, dict) or nodes.keys() != classes.keys() or not isinstance(edges, list):

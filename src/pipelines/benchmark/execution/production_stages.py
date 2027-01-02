@@ -22,8 +22,9 @@ from pipelines.benchmark.execution.capture_index import (
 from service_access.access_scope import current_access, workspace_path
 from capabilities.dataset_authoring.production import (
     DERIVED_ANSWER_SELECTOR, bind_record, counts_for, question_asset_paths,
-    validate_public_media, validate_public_assets,
+    validate_public_media, validate_public_assets, verify_contact_source,
 )
+from capabilities.dataset_authoring.measurement_roles import METRIC_INPUT_POLICY, exact_contact
 from capabilities.dataset_authoring.collection_recovery import (
     candidate_identity, freeze_collection, prepare_parameters, record_identity,
     resolve_question_attachment, snapshot_question_assets,
@@ -530,6 +531,91 @@ def _slot_reservations(assignment, candidates, selected_slots, admitted_rows):
     return reservations
 
 
+def bind_question_findings(issues, reservations, assignment=None, observations=None):
+    """Resolve failures against final S4 reservations after pilots and joint selection."""
+    from pipelines.benchmark.execution.measurement_feasibility import requires_source_change
+    from pipelines.benchmark.design.measurement_slots import candidate_slots
+
+    by_record = {link['record']: (slot, link) for slot, link in reservations.items()
+                 if type(link.get('record')) is int}
+    # Early binding failures never entered the pilot queue. Recover only a
+    # certified bijection. A row number or an authored slot alone proves none.
+    if assignment and observations:
+        rows = observations.get('rows', ())
+        selected, _ = candidate_slots(assignment, enumerate(rows), observations)
+        counts = Counter(row['template_id'] for row in rows)
+        unique = Counter((row['template_id'], row['evidence_row_id']) for row in rows)
+        sources = {(rows[index]['template_id'], rows[index]['evidence_row_id']): (slot, rows[index])
+                   for index, slot in selected.items()
+                   if counts[rows[index]['template_id']] == len(assignment[rows[index]['template_id']])
+                   and unique[rows[index]['template_id'], rows[index]['evidence_row_id']] == 1}
+        occupied = {(link['template_id'], link.get('evidence_row_id')) for link in reservations.values()}
+        claims = defaultdict(set)
+        for issue in issues:
+            number = issue.get('record')
+            tid = issue.get('template_id')
+            evidence = issue.get('evidence_row_id')
+            if (type(number) is not int or number in by_record
+                    or not isinstance(tid, str) or not isinstance(evidence, str)):
+                continue
+            if (tid, evidence) in sources and (tid, evidence) not in occupied:
+                claims[tid, evidence].add(number)
+        # A rejected draft may have failed before the pilot. Retain only its
+        # certified address, never the conflicting IDs supplied by the draft.
+        records = Counter(number for numbers in claims.values() for number in numbers)
+        for identity, numbers in claims.items():
+            slot, row = sources[identity]
+            if len(numbers) != 1 or slot in reservations:
+                continue
+            number, = numbers
+            if records[number] != 1:
+                continue
+            link = {key: row[key] for key in ('template_id', 'evidence_id', 'evidence_row_id', 'group_id')
+                    if key in row}
+            link.update(record=number, admitted=False)
+            reservations[slot] = link
+            by_record[number] = (slot, link)
+    source_checks = {
+        'accepted_source_receipt': 'accepted_source_receipt',
+        'scene_revision': 'accepted_source_receipt',
+        'native_episode': 'native_episode',
+        'observation_source': 'observation_source',
+    }
+    local_fields = {
+        'question_assets': 'question_assets',
+        'annotation_provenance': 'provenance',
+        'template_parameters': 'parameters',
+        'question_and_answer': 'question_spec',
+        'collection_binding': 'evidence_row_id',
+    }
+    for finding in issues:
+        address = by_record.get(finding.get('record'))
+        if address:
+            slot, link = address
+            finding['slot_id'] = slot
+            for key in ('template_id', 'evidence_id', 'evidence_row_id', 'group_id'):
+                if key in link:
+                    finding[key] = link[key]
+        check = finding.get('check')
+        if check in source_checks:
+            finding.setdefault('dependency', {'kind': source_checks[check]})
+        if finding.get('dependency'):
+            source = check in source_checks or requires_source_change(finding['dependency'])
+            finding['owner_stage'] = 'S3' if source else 'S4'
+        elif check in local_fields or finding.get('field') or finding.get('missing'):
+            finding.setdefault('owner_stage', 'S4')
+            if check in local_fields:
+                finding.setdefault('field', local_fields[check])
+            elif finding.get('missing'):
+                finding.setdefault('field', finding['missing'][0])
+        elif check in ('annotation_source', 'derived_annotation', 'oracle_replay', 'annotation_fields',
+                       'allocation', 'instance_quota', 'public_observation'):
+            # A coarse rejection has no proven upstream defect. Ask S4 to
+            # inspect the binding, without asserting a field or retiring S3.
+            finding.setdefault('owner_stage', 'S4')
+            finding.setdefault('recovery', 'inspect_binding')
+
+
 @with_replay_cache
 def validate_question_collection(arguments, directory, environment, client, *, legacy=False, preflight=False,
                                  selections=None):
@@ -819,19 +905,20 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                     continue
                 record['media'] = observation['media']
                 joined.update(*(capture_frames.get(key, ()) for key in keys))
-        fields = []
+        fields = {}
         for name in ('media', 'assets'):
             values = record.get(name, [])
             if not isinstance(values, list) or any(not isinstance(v, str) or not v for v in values):
-                fields.append(name + ' must be a list of nonempty file paths')
+                fields[name] = name + ' must be a list of nonempty file paths'
         if 'parameters' in record and not isinstance(record['parameters'], dict):
-            fields.append('parameters must be an object')
+            fields['parameters'] = 'parameters must be an object'
         origin = record['provenance']
         if 'derivation' in origin and not isinstance(origin['derivation'], dict):
-            fields.append('provenance.derivation must be an object. For automatic derivation, omit the '
-                          'description and use evidence_row_id and derive_answer=true.')
+            fields['provenance.derivation'] = ('provenance.derivation must be an object. For automatic derivation, '
+                                               'omit the description and use evidence_row_id and derive_answer=true.')
         if fields:
-            issues.append({**identity, 'check': 'annotation_fields', 'issue': '; '.join(fields)})
+            issues.append({**identity, 'check': 'annotation_fields', 'field': next(iter(fields)),
+                           'issue': '; '.join(fields.values())})
             continue
         layouts.add(receipt_layout(receipt))
         if not isinstance(record.get('template_id'), str) or record['template_id'] not in counts:
@@ -908,6 +995,10 @@ def validate_question_collection(arguments, directory, environment, client, *, l
         if not missing and eligible:
             try:
                 changed = prepare_parameters(template, record, authored_options=True)
+                if record['provenance'].get('native_episode_id'):
+                    from capabilities.dataset_authoring.fixed_temporal import bind_inventory_clock
+
+                    changed.extend(bind_inventory_clock(template, record, receipt))
                 if execution_template_id(template) == 'C27-T03' and 'operator_program' not in template:
                     from capabilities.dataset_authoring.fixed_native import Capture
                     from capabilities.dataset_authoring.stock_object_views import bind_instance_markers
@@ -1025,7 +1116,10 @@ def validate_question_collection(arguments, directory, environment, client, *, l
             if question_key(record) not in reusable:
                 row_replay['invalidated'] += 1
                 replay_versions = None
-        replay_key = replay.key_for(template, record, source.parent, receipt, seed) if replay_versions and not generated_assets else None
+        replay_key = None
+        if replay_versions and not generated_assets:
+            kind = METRIC_INPUT_POLICY if exact_contact(template) else 'row'
+            replay_key = replay.key_for(template, record, source.parent, receipt, seed, kind=kind)
         # Validate newly published attachments against this packet, while reusing
         # deterministic native truth from exactly the same accepted inputs.
         answer_key = (replay.key_for(template, {**record, 'assets': len(assets)}, source.parent, receipt, seed,
@@ -1092,10 +1186,12 @@ def validate_question_collection(arguments, directory, environment, client, *, l
                               'provided_information': sample['provided_information'],
                               'question_presentation': presentation}
                     packet, _, _ = project_assessment_packet(packet, template['id'], Path)
-                    validate_visible_input_claims(packet, Path)
+                    validate_visible_input_claims(packet, Path, template=template)
                     presentation = packet['question_presentation']
                 validate_answer(template, sample['oracle'])
                 validate_choice(template, sample['oracle'], presentation, parameters=sample['parameters'])
+                dependencies = set(dependencies).union(verify_contact_source(
+                    template, sample['parameters'], presentation, receipt, record=record, base=source.parent))
                 if template.get('reasoning_contract'):
                     from capabilities.task_catalog.composed_templates import require_prompt_matches
                     from capabilities.dataset_authoring.composed_execution import REASONING_AUDIT_VERSION, audit_reasoning_shortcuts
@@ -1379,6 +1475,8 @@ def validate_question_collection(arguments, directory, environment, client, *, l
     )} for tid, row in coverage_report.items()}
     if excluded_sources and not complete:
         issues.extend(excluded_sources)
+    if checked_rows is not None and issues:
+        bind_question_findings(issues, reservations, assignment, environment.get('_slot_observations'))
     repair_progress = json.dumps({
         'shortfall': shortfall, 'checks': Counter(row['check'] for row in issues),
         **({'pending_slots': sorted(slot for slot, link in reservations.items() if not link['admitted'])}
