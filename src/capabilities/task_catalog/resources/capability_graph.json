@@ -3,10 +3,10 @@
   "nodes": [
     {
       "id": "N01",
-      "name": "距离感知",
+      "name": "Distance Perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -19,10 +19,10 @@
     },
     {
       "id": "N02",
-      "name": "尺寸感知",
+      "name": "Size Perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -35,10 +35,10 @@
     },
     {
       "id": "N03",
-      "name": "形状感知",
+      "name": "Shape Perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -51,10 +51,10 @@
     },
     {
       "id": "N04",
-      "name": "自运动感知",
+      "name": "Ego-Motion Perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -67,10 +67,10 @@
     },
     {
       "id": "N05",
-      "name": "外部运动感知",
+      "name": "External motion perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -83,10 +83,10 @@
     },
     {
       "id": "N06",
-      "name": "重力方向感知",
+      "name": "Gravity direction perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -99,10 +99,10 @@
     },
     {
       "id": "N07",
-      "name": "物体朝向感知",
+      "name": "Object orientation perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -115,10 +115,10 @@
     },
     {
       "id": "N08",
-      "name": "拓扑关系感知",
+      "name": "Topological relationship perception",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -131,10 +131,10 @@
     },
     {
       "id": "N09",
-      "name": "跨视角对应",
+      "name": "Cross-View Correspondence",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -147,10 +147,10 @@
     },
     {
       "id": "N10",
-      "name": "目标检测",
+      "name": "Object Detection",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -163,10 +163,10 @@
     },
     {
       "id": "N11",
-      "name": "空间定位",
+      "name": "Spatial Localization",
       "level": "L1",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -179,10 +179,10 @@
     },
     {
       "id": "N12",
-      "name": "空间描述",
+      "name": "Spatial Description",
       "level": "L2",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -195,10 +195,10 @@
     },
     {
       "id": "N13",
-      "name": "语义关系理解",
+      "name": "Semantic relationship understanding",
       "level": "L2",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -211,10 +211,10 @@
     },
     {
       "id": "N14",
-      "name": "运动语义理解",
+      "name": "Motion semantics understanding",
       "level": "L2",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -227,10 +227,10 @@
     },
     {
       "id": "N15",
-      "name": "视角转换",
+      "name": "Viewpoint Transformation",
       "level": "L2",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -243,10 +243,10 @@
     },
     {
       "id": "N16",
-      "name": "可供性理解",
+      "name": "Affordance Understanding",
       "level": "L2",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -259,10 +259,10 @@
     },
     {
       "id": "N17",
-      "name": "认知地图",
+      "name": "Cognitive Map",
       "level": "L2",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -275,10 +275,10 @@
     },
     {
       "id": "N18",
-      "name": "空间记忆检索",
+      "name": "Spatial memory retrieval",
       "level": "L2",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -291,10 +291,10 @@
     },
     {
       "id": "N19",
-      "name": "动力学推理",
+      "name": "Dynamics Reasoning",
       "level": "L3",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -307,10 +307,10 @@
     },
     {
       "id": "N20",
-      "name": "几何问题推理",
+      "name": "Geometric problem reasoning",
       "level": "L3",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -323,10 +323,10 @@
     },
     {
       "id": "N21",
-      "name": "空间关系推理",
+      "name": "Spatial relationship reasoning",
       "level": "L3",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -339,10 +339,10 @@
     },
     {
       "id": "N22",
-      "name": "操作序列规划",
+      "name": "Operation sequence planning",
       "level": "L3",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -355,10 +355,10 @@
     },
     {
       "id": "N23",
-      "name": "路径规划",
+      "name": "Path Planning",
       "level": "L3",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -371,10 +371,10 @@
     },
     {
       "id": "N24",
-      "name": "操作执行",
+      "name": "Operation Execution",
       "level": "L4",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -387,10 +387,10 @@
     },
     {
       "id": "N25",
-      "name": "导航执行",
+      "name": "Navigation Execution",
       "level": "L4",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -403,10 +403,10 @@
     },
     {
       "id": "N26",
-      "name": "主动知识获取",
+      "name": "Active knowledge acquisition",
       "level": "L4",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4
@@ -419,10 +419,10 @@
     },
     {
       "id": "N27",
-      "name": "自主目标生成",
+      "name": "Autonomous goal generation",
       "level": "L4",
       "source": {
-        "document": "空间能力知识图谱_周报汇报.pptx",
+        "document": "Spatial-Capability-Graph-Weekly-Briefing.pptx",
         "pages": [
           3,
           4

@@ -1,13 +1,13 @@
-// 给原生 8192 字符裁剪阈值预留结果元数据和分页指引空间。
+// Reserve space for result metadata and pagination guidance within the native 8192-character truncation threshold.
 export const DEFAULT_REPORT_MAX_CHARS=6000;
 export const reportViewParameters={
-  json_pointer:{type:'string',description:'Optional RFC 6901 pointer into the original JSON (evidence: relative to data), e.g. /production_acceptance/physical_issues. Read returned pointers directly; no shell parsing needed.'},
+  json_pointer:{type:'string',description:'Optional RFC 6901 pointer into the original JSON (evidence: relative to data). Omit or pass an empty string for the whole report. For preflight diagnostics use /issues.'},
   offset:{type:'integer',description:'Zero-based array offset. Use 0 or omit for an object or a single value.'},
   limit:{type:'integer',description:'Array page size, 1..100; default 20. Only applies to arrays.'},
   detail:{type:'boolean',description:'Return the full selected JSON instead of a bounded overview. Original reports are always retained.'},
 };
 
-/** 拆开呈现参数与原有服务请求，避免把新增的阅读选项转发给严格业务接口。 */
+/** Separate presentation parameters from original service requests to avoid forwarding new reading options to strict business interfaces. */
 export function splitReportRequest(args) {
   const {json_pointer,offset,limit,detail,...request}=args;
   if(json_pointer!==undefined && (typeof json_pointer!=='string' || json_pointer!==''&&!json_pointer.startsWith('/')))
@@ -17,23 +17,34 @@ export function splitReportRequest(args) {
   return {request,selection:{json_pointer,offset,limit,detail}};
 }
 
-/** 转义 JSON 指针片段；对象名中的斜杠和波浪号仍可精确查询。 */
+/** Escape JSON pointer fragments; slashes and tildes in object names remain precisely queryable. */
 const childPointer=(pointer,key)=>pointer+'/'+String(key).replaceAll('~','~0').replaceAll('/','~1');
 
-/** 仅沿自有属性读取原始报告，缺失字段返回可操作的错误，不猜测另一层包装。 */
+export class ReportSelectionError extends Error {}
+
+/** Read raw reports only via own properties and preserve the requested field in selection diagnostics. */
 function select(value,pointer) {
   if(!pointer)return value;
+  let parent='';
   for(const part of pointer.slice(1).split('/')) {
-    if(/~(?:[^01]|$)/.test(part))throw new Error('Invalid JSON pointer escape');
+    if(/~(?:[^01]|$)/.test(part))throw new ReportSelectionError('Invalid JSON pointer escape');
     const key=part.replaceAll('~1','/').replaceAll('~0','~');
-    if(value===null || typeof value!=='object' || !Object.hasOwn(value,key))
-      throw new Error('JSON pointer does not exist: '+pointer);
+    const array=Array.isArray(value);
+    const object=value!==null && typeof value==='object';
+    if(!object || (array && !/^(0|[1-9][0-9]*)$/.test(key)) || !Object.hasOwn(value,key)) {
+      const location=parent || '(root)';
+      const available=array ? `Array length: ${value.length}`
+        : object ? `Available fields: ${Object.keys(value).slice(0,12).map(k=>childPointer(parent,k)).join(', ') || '(none)'}`
+        : 'This value has no child fields';
+      throw new ReportSelectionError(`JSON pointer does not exist: ${pointer}. Failed at ${location}: ${JSON.stringify(key)}. ${available}`);
+    }
     value=value[key];
+    parent=childPointer(parent,key);
   }
   return value;
 }
 
-/** 给大字段提供数量、准确指针和少量样例，明确标记省略，绝不改写原始证据。 */
+/** Provide counts, precise pointers, and limited samples for large fields, explicitly marking omissions and never altering raw evidence. */
 function overview(value,pointer,depth=0) {
   if(value===null || typeof value!=='object') {
     return typeof value==='string'&&value.length>700
@@ -47,7 +58,7 @@ function overview(value,pointer,depth=0) {
   return Object.fromEntries(keys.slice(0,30).map(key=>[key,overview(value[key],childPointer(pointer,key),depth+1)]));
 }
 
-/** 只压缩模型呈现：原始工具值、服务合同和产物仍完整，分页通过同一工具读取。 */
+/** Compress only model presentation: raw tool values, service contracts, and artifacts remain complete, with pagination handled via the same tool. */
 export function projectReport(value,args={},maxChars=DEFAULT_REPORT_MAX_CHARS) {
   const {selection}=splitReportRequest(args);
   const pointer=selection.json_pointer || '';
@@ -60,7 +71,7 @@ export function projectReport(value,args={},maxChars=DEFAULT_REPORT_MAX_CHARS) {
   const page=array?selected.slice(offset,offset+limit):selected;
   const summarized=selection.detail!==true && JSON.stringify(page).length>maxChars;
   let data=summarized?overview(page,pointer):page,returned=array?page.length:0;
-  // 分页中的样例指针必须引用原始数组的绝对索引，而非当前页内的索引。
+  // Sample pointers in pagination must reference absolute indices in the original array, not indices within the current page.
   if(summarized&&array) {
     data=page.map((row,i)=>overview(row,childPointer(pointer,offset+i),1));
     while(data.length>1 && JSON.stringify(data).length>maxChars)data.pop();

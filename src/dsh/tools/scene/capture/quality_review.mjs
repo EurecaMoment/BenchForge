@@ -1,7 +1,9 @@
+import {historicalReplacement} from '../../../production/receipts.mjs';
 import {captureObservationNames} from '../tool_names.mjs';
 import {canonicalToolName} from '../../invocation/identifiers.mjs';
 import {budgetMatches} from './budget.mjs';
 import {createCaptureHistory} from './continuation_state.mjs';
+import {runWithAccessScope} from '../../../access/context.mjs';
 
 // A capture receipt closes a rendering job, not the user's scene request.
 // Review a new capture, or the latest one explicitly resumed in a later turn.
@@ -11,27 +13,28 @@ const observations = new Set(captureObservationNames);
 const captureTools = new Set([...submissions, ...observations]);
 
 // PTC stores settled inner calls separately from the outer run_code result.
-/** 把批量派发事件展开为普通工具调用与结果，统一后续采集复核处理。 */
+/** Expand batch dispatch events into standard tool calls and results, unifying subsequent collection and review processing. */
 function captureEvents(events) {
-  return events.flatMap(event => event.type === 'tool/ptc-dispatch' ? [
-    {type:'tool/call',data:{name:event.data.name,callId:event.data.subCallId,arguments:JSON.stringify(event.data.arguments)}},
-    {type:'tool/result',data:{message:{toolCallId:event.data.subCallId,isError:event.data.isError,content:event.data.content}}},
+  return events.filter(event => !historicalReplacement(event)).flatMap(event => event.type === 'tool/ptc-dispatch' ? [
+    {type:'tool/call',seq:event.seq,data:{name:event.data.name,callId:event.data.subCallId,arguments:JSON.stringify(event.data.arguments)}},
+    {type:'tool/result',seq:event.seq,data:{meta:event.data.meta,message:{toolCallId:event.data.subCallId,isError:event.data.isError,content:event.data.content}}},
   ] : [event]);
 }
 
-/** 检查当前轮次中的采集提交、回执和复核事件，找出尚需交付检查的最新任务。 */
-export function pendingCapture(events, turn) {
+/** Inspect collection submissions, receipts, and review events in the current round to identify the latest tasks requiring delivery checks. */
+export function pendingCapture(events, turn, completedSeq=0) {
   events = captureEvents(events);
   const start = events.findLastIndex(e => e.type === 'turn/start' && e.data.turn === turn);
   const calls = new Map();
   const reviewed = new Set();
   const reviewedTasks = new Set();
-  const revisited = new Set();
+  const revisited = new Map();
   let latest, received;
   let submittedHere = false;
   if (start < 0) return;
   for (const [index, event] of events.entries()) {
     const data = event.data;
+    if(completedSeq && event.seq<=completedSeq)continue;
     const name = canonicalToolName(data?.name || '');
     if (event.type === 'tool/call' && captureTools.has(name)) {
       calls.set(data.callId, { ...data, name, index });
@@ -40,18 +43,31 @@ export function pendingCapture(events, turn) {
       reviewed.add(data.source.capture_call_id);
       reviewedTasks.add(data.source.task_id);
     }
-    if (event.type !== 'tool/result' || data.message.isError || !calls.has(data.message.toolCallId)) continue;
-    const call = calls.get(data.message.toolCallId);
+    if (event.type !== 'tool/result' || data.message.isError) continue;
+    const callId=data.message.source?.callId || data.message.toolCallId;
+    const call = calls.get(callId);
+    if(!call)continue;
     call.name = data.meta?.benchforgeInvocation?.resolved?.name || call.name;
     if (submissions.has(call.name)) {
-      const value = JSON.parse(data.message.content.find(block => block.type === 'text').text);
-      latest = { callId: data.message.toolCallId, runId: value.run_id, taskId: value.task_id ?? value.run_id + '.scene0' };
+      let value;
+      try {value=JSON.parse(data.message.content?.find(block=>block.type==='text')?.text);}
+      catch {value=data.meta?.benchforgeReceipt;}
+      if(!value?.run_id)continue;
+      latest = { callId, runId: value.run_id, taskId: value.task_id ?? value.run_id + '.scene0' };
       submittedHere = call.index > start;
     } else if (call.index > start) {
-      const args = JSON.parse(call.arguments);
-      revisited.add(args.run_id ?? args.task_id);
-      if (call.name !== 'benchforge_scene_evidence' && args.run_id) {
-        received = { callId: data.message.toolCallId, runId: args.run_id, taskId: args.run_id + '.scene0' };
+      let args;
+      try {args=data.meta?.benchforgeInvocation?.resolved?.arguments || JSON.parse(call.arguments);}
+      catch {continue;}
+      let value;
+      try {value=JSON.parse(data.message.content?.find(block=>block.type==='text')?.text);}
+      catch {value=data.meta?.benchforgeReceipt;}
+      const run = args.run_id;
+      const observedNotReady = run && (value?.run_id === run || !value?.run_id)
+        && (value?.terminal === false || ['FAILED_FINAL','CANCELED','CANCELLED'].includes(value?.state));
+      revisited.set(run ?? args.task_id, !observedNotReady);
+      if (call.name !== 'benchforge_scene_evidence' && run) {
+        received = observedNotReady ? undefined : {callId, runId:run, taskId:run + '.scene0'};
       }
     }
   }
@@ -60,12 +76,12 @@ export function pendingCapture(events, turn) {
   // A receiving agent has no submission event: explicitly observing a run
   // supplies that identity. The inspect result below decides whether it is
   // a completed capture, rather than a generation or dataset operation.
-  if (!latest) return received && !reviewedTasks.has(received.taskId) ? received : undefined;
+  if (!latest) return !completedSeq && received && !reviewedTasks.has(received.taskId) ? received : undefined;
   return latest && !reviewed.has(latest.callId)
-    && (submittedHere || revisited.has(latest.runId) || revisited.has(latest.taskId)) ? latest : undefined;
+    && (revisited.get(latest.runId) ?? revisited.get(latest.taskId) ?? submittedHere) ? latest : undefined;
 }
 
-/** 判断当前 Agent 是否拥有实际生产工具；只读准备子会话不承担父会话的生产复核责任。 */
+/** Determine if the current Agent has actual production tools; read-only preparation sub-sessions do not assume production review responsibility for the parent session. */
 export function productionReviewApplies(agent, tools = agent.ctx?.get('tools')) {
   if (agent.session.header?.origin !== 'subagent' || typeof tools?.get !== 'function') return true;
   return ['benchforge_capture', 'benchforge_refine', 'benchforge_run', 'benchforge_extend']
@@ -73,16 +89,31 @@ export function productionReviewApplies(agent, tools = agent.ctx?.get('tools')) 
     .some(name => tools.get(name, agent)?.name === name);
 }
 
-/** 创建采集交付复核器，核验终态与质量并向负责会话投递必要的诊断和图片。 */
-export function createDeliveryReview({ api, createMessage, visuals = async () => [], shouldReview = productionReviewApplies }) {
+/** Create a collection delivery reviewer to verify terminal state and quality, delivering necessary diagnostics and images to the responsible session. */
+export function createDeliveryReview({ api, createMessage, scopeForHeader, visuals = async () => [], shouldReview = productionReviewApplies }) {
   const captureHistory = createCaptureHistory();
-  return /** 检查当前负责 Agent 的未复核采集终态，读取质量证据与图片后投递准确的交付反馈。 */ async ({ agent, turn, signal }, deliver = message => agent.steer(message)) => {
+  return /** Check the unreviewed capture terminal state of the currently responsible Agent, read quality evidence and images, and deliver accurate delivery feedback. */ async ({ agent, turn, signal }, deliver = message => agent.steer(message)) => {
     signal.throwIfAborted();
     // Read-only preparation does not transfer the parent's production duty.
     if (!shouldReview(agent)) return;
-    const capture = pendingCapture(agent.session.snapshotEvents(), turn);
+    const history=captureHistory(agent.session);
+    const capture = pendingCapture(agent.session.snapshotEvents(), turn, history.completed ? history.completedSeq : 0);
     if (!capture) return;
-    const run = await api('/inspect', { run_id: capture.runId }, signal);
+    const header = agent.session.header;
+    const scope = scopeForHeader && await scopeForHeader(header);
+    signal.throwIfAborted();
+    if (scopeForHeader && (!scope || scope.session_id !== agent.id || scope.root_path !== header.cwd))
+      throw new Error('Capture review scope does not match the owning conversation');
+    const readOwned = scope ? (...args) => runWithAccessScope(scope, () => api(...args)) : api;
+    let run;
+    try {
+      run = await readOwned('/inspect', {run_id:capture.runId}, signal);
+    } catch (error) {
+      if (error.status !== 403) throw error;
+      // An inaccessible historical reference must not end its current model turn.
+      signal.throwIfAborted();
+      return;
+    }
     const task = run.tasks.find(task => task.id === capture.taskId);
     // Active or failed jobs retain their normal wait/repair/blocker decisions.
     if (!task || task.state !== 'SUCCEEDED' || task.result.operation !== 'capture_only') return;
@@ -124,8 +155,11 @@ An action's success records its physical checks, not whether it occurred at the 
 ${blocked ? 'The native capture budget for this frozen scene is exhausted. Use the retained evidence to report what passed, what remains unresolved and which accepted revision is available. Continue any independent work using the saved results.' : 'If a requested result is still missing or visibly wrong and the available tools can fix it, continue that work now: collect all independent issues from the available views and native receipts, use benchforge_scene_preflight on the complete candidate, repair related evidenced defects together, then submit one revised capture and inspect the changed pixels before delivery. Read the full issues and skipped_checks; warnings and bounding-box heuristics alone do not justify changing correct assets or semantic poses. Do not stop merely because capture succeeded, render QA passed, TODOs are checked, or the mismatch can be described in a README. A visible omission or mismatch is unfinished work, not an honest limitation. If a concrete external blocker prevents the next repair (for example an unavailable asset, desktop or required file), report that blocker and the exact evidence; do not present the incomplete scene as delivered.'}
 Use only the user's requested scope: no extra robot, dataset, model review, prescribed tool sequence or fixed number of revisions is required.
 
-When the requested work is complete, or an external blocker requires stopping, write the formal delivery response. While repair is possible, continue working; this review does not require an immediate final answer. Write a finished delivery note, not an audit log or a continuation of private reasoning. Start with one clear status sentence: "已完成交付" only when every requested result is supported; otherwise use "部分完成"、"未完成" or "阻塞" and name the missing result. Then give the useful artifact paths and the evidence that actually exists, followed by only concrete blockers or operational requirements that still matter. Do not write a generic "诚实局限" section. Keep capture completion, visual fidelity, physical interaction, and scene-file loadability as separate claims. "render_qa.passed", a successful capture, a checked TODO, or an honest limitation does not by itself prove visual restoration. Do not claim that all views were inspected unless you actually inspected those pixels; say which views were captured versus visually checked. Do not say there are no fixable gaps when a visible requested mismatch remains. Do not expose internal reasoning, review-round narration, TODO history, speculative explanations, or phrases such as "本轮新核验的一项" and "复审全部完成". Do not inflate an approximation into a complete restoration. Use concise user-facing Chinese with direct declarative sentences and normal Markdown links. This review is issued once for this capture submission; unchanged status polling does not issue it again.`;
-    const visualContent = await visuals({ task, agent, signal });
+When the requested work is complete, or an external blocker requires stopping, write the formal delivery response. While repair is possible, continue working; this review does not require an immediate final answer. Write a finished delivery note, not an audit log or a continuation of private reasoning. Start with one clear status sentence: "Delivery completed" only when every requested result is supported; otherwise use "Partial completion", "Incomplete" or "Blocking" and name the missing result. Then give the useful artifact paths and the evidence that actually exists, followed by only concrete blockers or operational requirements that still matter. Do not write a generic "Honest limitations" section. Keep capture completion, visual fidelity, physical interaction, and scene-file loadability as separate claims. "render_qa.passed", a successful capture, a checked TODO, or an honest limitation does not by itself prove visual restoration. Do not claim that all views were inspected unless you actually inspected those pixels; say which views were captured versus visually checked. Do not say there are no fixable gaps when a visible requested mismatch remains. Do not expose internal reasoning, review-round narration, TODO history, speculative explanations, or phrases such as "Newly verified item this round" and "All reviews completed". Do not inflate an approximation into a complete restoration. Use concise user-facing English with direct declarative sentences and normal Markdown links. This review is issued once for this capture submission; unchanged status polling does not issue it again.`;
+    const visualContent = await visuals({task, agent, signal, readOwned});
+    signal.throwIfAborted();
+    const latest=captureHistory(agent.session);
+    if(latest.taskSeq!==history.taskSeq || latest.completed && latest.completedSeq!==history.completedSeq)return;
     deliver(createMessage({ content: [{ type: 'text', text }, ...visualContent],
       source: { kind: sourceKind, capture_call_id: capture.callId, task_id: task.id, revision: task.unit.revision } }));
   };
@@ -133,9 +167,9 @@ When the requested work is complete, or an external blocker requires stopping, w
 
 // Put new observations before the next model decision (including update_goal),
 // rather than waiting until the model has already announced completion.
-/** 在成功采集工具结果进入下一步前执行复核，防止未检查结果直接结束任务。 */
+/** Execute review before successful collection tool results proceed to the next step, preventing task termination with unchecked results. */
 export function createCaptureReviewStep(review) {
-  return /** 在官方准入允许进入后检查本步是否取得采集结果，并在下一步前完成必要复核。 */ async (input, next) => {
+  return /** Check whether this step obtained capture results after official admission allows entry, and complete necessary reviews before the next step. */ async (input, next) => {
     const decision = await next();
     if (decision.kind !== 'enter') return decision;
     const events = captureEvents(input.agent.session.snapshotEvents());

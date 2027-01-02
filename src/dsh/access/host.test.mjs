@@ -6,7 +6,7 @@ import test from 'node:test';
 import {apply} from './host.mjs';
 import {currentAccessScope} from './context.mjs';
 
-/** 建立带临时目录、内存存储和事件钩子的访问宿主夹具，便于验证授权创建与释放。 */
+/** Establish an access host fixture with temporary directories, in-memory storage, and event hooks to facilitate verification of authorized creation and release. */
 async function host(t) {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'bf-access-host-'));
   t.after(() => fs.rm(folder, {recursive: true, force: true}));
@@ -15,43 +15,43 @@ async function host(t) {
   await fs.writeFile(path.join(skill, 'SKILL.md'), '---\nname: test-skill\ndescription: test\n---\nUsage');
   const tables = new Map(), hooks = new Map(), policies = new WeakMap(), active = [];
   const ctx = {
-    storageDomain: {/** 提供按表隔离的内存存储域，供宿主插件测试持久化访问绑定。 */ open: async () => ({/** 按表名复用内存记录集，模拟存储域中的独立表。 */ table(name) {
+    storageDomain: {/** Provide a table-isolated in-memory storage domain for host plugin tests to persist access bindings. */ open: async () => ({/** Reuse in-memory record sets by table name to simulate independent tables within the storage domain. */ table(name) {
       if (!tables.has(name)) {
         const rows = new Map();
-        tables.set(name, {entries: () => rows.entries(), /** 按测试键读取内存记录或模拟服务。 */ get: key => rows.get(key), /** 保存测试记录的副本，模拟持久化写入并防止引用共享。 */ put: async (key, value) => rows.set(key, structuredClone(value))});
+        tables.set(name, {entries: () => rows.entries(), get: key => rows.get(key), put: async (key, value) => rows.set(key, structuredClone(value))});
       }
       return tables.get(name);
-    }, /** 模拟资源关闭，并在用例配置了计数器时记录释放次数。 */ close: async () => {}})},
+    }, /** Simulate resource closure, and record release counts if the test case configures a counter. */ close: async () => {}})},
     workspaceRegistry: {list: () => []},
     sandboxPolicy: {
-      /** 返回当前会话的测试权限模式和已登记只读策略。 */
+      /** Return current session's test permission mode and registered read-only policies. */
       resolve: ({session}) => ({mode: 'workspace-write', readAccess: policies.get(session)}),
-      /** 登记测试只读策略，并返回使旧授权失效的释放函数。 */
+      /** Register the test read-only policy and return a release function that invalidates previous authorizations. */
       registerReadAccess(session, policy) { policies.set(session, policy); return () => policies.set(session, {...policy, epoch: policy.epoch + 1, roots: []}); },
     },
-    /** 按服务名解析测试上下文，活动 Agent 列表由夹具单独提供。 */
-    get: name => name === 'agents' ? {/** 返回夹具当前持有的活动 Agent 集合。 */ list: () => active} : ctx[name],
-    /** 将插件提供的服务写回测试上下文，供后续断言调用。 */
+    /** Resolve test context by service name; the active Agent list is provided separately by fixtures. */
+    get: name => name === 'agents' ? {/** Return the set of active Agents currently held by the fixture. */ list: () => active, get: id => active.find(agent => agent.id === id), turnBoundaryOf: session => session.boundary} : ctx[name],
+    /** Write back plugin-provided services to the test context for subsequent assertion calls. */
     provide: (name, value) => {ctx[name] = value;},
-    /** 为最小宿主夹具提供资源生命周期接口。 */
-    effect: () => {}, /** 按事件名保存插件监听器，供测试显式触发生命周期事件。 */ on: (name, listener) => hooks.set(name, listener), /** 提供测试日志接口，避免依赖真实日志服务。 */ logger: () => ({/** 接受夹具日志警告调用，保持最小宿主接口完整。 */ warn() {}}),
+    /** Provide resource lifecycle interfaces for minimal host fixtures. */
+    effect: () => {}, /** Store plugin listeners by event name to allow tests to explicitly trigger lifecycle events. */ on: (name, listener) => hooks.set(name, listener), /** Provide a test log interface to avoid dependency on the real logging service. */ logger: () => ({/** Accept fixture log warning calls to maintain minimal host interface integrity. */ warn() {}}),
   };
   await apply(ctx, {workspaceRoot: path.join(folder, 'workspaces'), resourceRoot: path.join(folder, 'resources'),
     ownerId: 'owner', readOnlyRoots: [], skillsSource: path.dirname(skill)});
-  /** 创建测试会话或工作区适配器；会话路径覆盖时沿原生创建钩子与激活钩子执行。 */
+  /** Create test sessions or workspace adapters; when session paths are overridden, execute along native creation and activation hooks. */
   const create = async (id, parentSession, cwd = folder) => {
     const options = {sessionId: id, meta: {agentPreset: 'benchforge', cwd, ...(parentSession ? {parentSession} : {})}};
     const request = {options};
     const prepared = await hooks.get('agent/create')(request, async () => request.options);
-    const disposers = [], agent = {id, session: {header: {id, ...prepared.meta}}, ctx: {/** 执行并保存 Agent 资源释放器，供测试确认授权会随会话释放。 */ effect: factory => disposers.push(factory())}};
+    const disposers = [], agent = {id, session: {header: {id, ...prepared.meta}}, ctx: {/** Execute and save the Agent resource releaser to allow tests to verify that authorization is released with the session. */ effect: factory => disposers.push(factory())}};
     await hooks.get('agent/created')({agent});
     active.push(agent);
     return {agent, prepared, disposers};
   };
-  return {ctx, hooks, create, policies, folder};
+  return {ctx, hooks, create, policies, folder, active};
 }
 
-test('native creation assigns isolated roots and all tools receive trusted scope', /** 验证受管工作区、可信访问和会话归属在该用例中的具体边界，完成准备、调用和结果断言。用例：native creation assigns isolated roots and all tools receive trusted scope。 */ async t => {
+test('native creation assigns isolated roots and all tools receive trusted scope', async t => {
   const {ctx, hooks, create, policies, folder} = await host(t);
   const a = await create('a'), b = await create('b', 'a');
   assert.notEqual(a.prepared.meta.cwd, folder);
@@ -68,7 +68,7 @@ test('native creation assigns isolated roots and all tools receive trusted scope
     {code: 'BENCHFORGE_WORKSPACE_MIGRATION_REQUIRED'});
 });
 
-test('execution generations can advance without changing durable database policy', /** 验证受管工作区、可信访问和会话归属在该用例中的具体边界，完成准备、调用和结果断言。用例：execution generations can advance without changing durable database policy。 */ async t => {
+test('execution generations can advance without changing durable database policy', async t => {
   const {ctx, hooks, create, policies} = await host(t), {agent, disposers} = await create('a');
   disposers[0]();
   const revoked = policies.get(agent.session).epoch;
@@ -100,4 +100,76 @@ test('a registered project is shared by top-level sessions and not inherited by 
   ctx.workspaceRegistry.list = () => [{...project, id: 'rejoined-sidebar-group'}];
   const again = await create('three', undefined, project.path);
   assert.equal(ctx.benchforgeAccess.scope(again.agent.session).workspace_id, project.id);
+});
+
+
+test('switching a blank project member to BenchForge binds the first workbench read and tool', async t => {
+  const {ctx, hooks, active, folder, policies} = await host(t);
+  const cwd = path.join(folder, 'selected');
+  await fs.mkdir(cwd);
+  const project = {id:'project', path:cwd, sessionIds:['member','started']};
+  ctx.workspaceRegistry.list = () => [project];
+  function switched(id, lastTurn = 0) {
+    const session = {header:{id, cwd, agentPreset:'standard'}, boundary:{lastTurn, openTurnStartSeq:null}};
+    const agent = {id, session, ctx:{get:() => ({composedPreset:() => 'benchforge'}), effect() {}}};
+    active.push(agent);
+    return agent;
+  }
+  const member = switched('member');
+  const scope = await ctx.benchforgeAccess.scopeForHeader(member.session.header);
+  assert.equal(scope.workspace_id, project.id);
+  assert.deepEqual(await hooks.get('tools/execute')({agent:member}, () => currentAccessScope()), scope);
+  assert.ok(policies.get(member.session).roots.includes(cwd));
+  for (const agent of [switched('outsider'), switched('started', 1)]) {
+    await assert.rejects(ctx.benchforgeAccess.scopeForHeader(agent.session.header),
+      {code:'BENCHFORGE_WORKSPACE_MIGRATION_REQUIRED'});
+  }
+});
+
+test('a native child can acquire a preset after its working directory was activated', async t => {
+  const {ctx, hooks, create} = await host(t);
+  await create('parent');
+  const request = {options:{sessionId:'late', meta:{parentSession:'parent', origin:'subagent'}}};
+  const {meta} = await hooks.get('agent/create')(request, async () => request.options);
+  let visible = [], restrictions;
+  const tools = {
+    definitions: () => visible,
+    restrict: ({deny}) => {restrictions = deny; return () => {restrictions = null;};},
+  };
+  ctx.agentPresets = {definitions:new Map([['benchforge',{config:{plugins:[
+    {id:'benchforge-subagent-policy',config:{parentTools:['benchforge_pipeline_run']}},
+  ]}}]])};
+  const agent = {id:'late',session:{header:{id:'late',...meta}},
+    ctx:{get: name => name === 'tools' ? tools : undefined, effect() {}}};
+  await hooks.get('working-directory/access')({agent, path:meta.cwd}, async () => {});
+  visible = ['benchforge_pipeline_run','benchforge_task_code','benchforge_review_item'].map(name => ({name}));
+  await hooks.get('agent/created')({agent});
+  assert.deepEqual(restrictions, ['benchforge_pipeline_run','benchforge_review_item']);
+});
+
+test('native delegation names the missing parent snapshots before starting any worker', async t => {
+  const {hooks, create, folder} = await host(t);
+  const {agent} = await create('parent');
+  const root = agent.session.header.cwd;
+  const inputs = ['tasks/input/a.jsonl','tasks/input/example.json','tasks/input/notes with spaces.txt'];
+  await fs.mkdir(path.join(root,'tasks/input'),{recursive:true});
+  for (const file of inputs) await fs.writeFile(path.join(root,file),'input');
+  const prompt = 'Read ' + inputs.map(file => '`' + file + '`').join(', ') + '. Write tasks/new.jsonl';
+  const call = (name, args) => hooks.get('tools/pre-execute')({agent,name,arguments:args},
+    () => ({kind:'allow'}));
+  for (const name of ['subagent','subagent_fork']) {
+    const decision = await call(name, {prompt});
+    assert.equal(decision.kind, 'deny');
+    assert.match(decision.reason,/benchforge_prepare/);
+    for (const file of inputs) assert.ok(decision.reason.includes(file));
+    assert.ok(!decision.reason.includes('tasks/new.jsonl'));
+    assert.equal((await call(name,{prompt:'Write tasks/new.jsonl from these inline data.'})).kind,'allow');
+    assert.equal((await call(name,{prompt:'Read ' + path.join(root,inputs[0])})).kind,'deny');
+    assert.equal((await call(name,{prompt:'Example: "' + path.join(folder,'other.txt') + '"'})).kind,'allow');
+  }
+  const start = inputFiles => call('benchforge_prepare',{action:'start',tasks:[{key:'group',prompt,inputFiles}]});
+  assert.equal((await start([inputs[0]])).kind,'deny');
+  assert.equal((await start(['tasks/input'])).kind,'allow');
+  assert.equal((await start(inputs)).kind,'allow');
+  assert.equal((await call('benchforge_prepare',{action:'status'})).kind,'allow');
 });

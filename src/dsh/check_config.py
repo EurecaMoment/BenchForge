@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from service_access.scene_service import resolve_service_config_file
 
 
-# 递归查找启用的 BenchForge 工具所引用的服务配置，跳过禁用插件。
+# Recursively search for service configurations referenced by enabled BenchForge tools, skipping disabled plugins.
 def service_config_paths(value):
     if isinstance(value, list):
         for child in value:
@@ -26,7 +26,7 @@ def service_config_paths(value):
             yield from service_config_paths(child)
 
 
-# 以不执行自定义标签的 YAML 读取器解析预设，并去重校验引用服务配置。
+# Parse presets using a YAML reader that does not execute custom tags, and deduplicate/validate referenced service configurations.
 def check_preset(preset, profile=None):
     if profile is None:
         # BaseLoader reads tagged values such as !!js as text.
@@ -51,7 +51,7 @@ def check_preset(preset, profile=None):
     return checked
 
 
-# 解析待检查预设路径，报告配置错误或已校验的服务配置数量。
+# Parse preset paths to be checked; report configuration errors or the count of validated service configurations.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--preset', required=True, type=Path)

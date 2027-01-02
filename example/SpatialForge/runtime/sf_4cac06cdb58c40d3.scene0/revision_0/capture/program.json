@@ -1,11 +1,11 @@
 {
   "schema": "benchforge.scene/v2",
   "scene_id": "sf_study_pantry_corner",
-  "title": "阅览茶水角 · 使用参照与书柜补光",
+  "title": "Reading tea corner · Usage reference and bookshelf fill light",
   "objects": [
     {
       "id": "floor_c",
-      "label": "房间地面",
+      "label": "Room floor",
       "kind": "box",
       "size": [
         5.640000000000001,
@@ -31,7 +31,7 @@
     },
     {
       "id": "wall_n_c",
-      "label": "北墙",
+      "label": "North Wall",
       "kind": "box",
       "size": [
         5.640000000000001,
@@ -57,7 +57,7 @@
     },
     {
       "id": "wall_w_c",
-      "label": "西墙",
+      "label": "West Wall",
       "kind": "box",
       "size": [
         0.12,
@@ -83,7 +83,7 @@
     },
     {
       "id": "wall_e_c",
-      "label": "东墙",
+      "label": "East wall",
       "kind": "box",
       "size": [
         0.12,
@@ -109,7 +109,7 @@
     },
     {
       "id": "ceiling_c",
-      "label": "吊顶",
+      "label": "ceiling",
       "kind": "box",
       "size": [
         5.640000000000001,
@@ -128,7 +128,7 @@
     },
     {
       "id": "wall_s_c",
-      "label": "南墙（含3米窗洞）",
+      "label": "South wall (including 3m window opening)",
       "kind": "composite",
       "size": [
         5.640000000000001,
@@ -228,7 +228,7 @@
     },
     {
       "id": "window_s_c",
-      "label": "南窗",
+      "label": "South Window",
       "kind": "office_window",
       "size": [
         0.12,
@@ -259,7 +259,7 @@
     },
     {
       "id": "ground_ext_c",
-      "label": "窗外地面",
+      "label": "Ground outside window",
       "kind": "box",
       "size": [
         16.0,
@@ -285,7 +285,7 @@
     },
     {
       "id": "wall_ext_c",
-      "label": "窗外邻近建筑墙面",
+      "label": "Adjacent building wall outside window",
       "kind": "box",
       "size": [
         14.0,
@@ -316,7 +316,7 @@
     },
     {
       "id": "wall_sk_c_n",
-      "label": "北墙踢脚线",
+      "label": "Baseboard on north wall",
       "kind": "box",
       "size": [
         5.36,
@@ -335,7 +335,7 @@
     },
     {
       "id": "wall_sk_c_w",
-      "label": "西墙踢脚线",
+      "label": "Baseboard on west wall",
       "kind": "box",
       "size": [
         0.025,
@@ -354,7 +354,7 @@
     },
     {
       "id": "wall_sk_c_e",
-      "label": "东墙踢脚线",
+      "label": "East wall baseboard",
       "kind": "box",
       "size": [
         0.025,
@@ -373,7 +373,7 @@
     },
     {
       "id": "wall_sk_c_s1",
-      "label": "南墙踢脚线段一",
+      "label": "South wall baseboard segment 1",
       "kind": "box",
       "size": [
         1.08,
@@ -392,7 +392,7 @@
     },
     {
       "id": "wall_sk_c_s2",
-      "label": "南墙踢脚线段二",
+      "label": "South wall baseboard segment 2",
       "kind": "box",
       "size": [
         1.08,
@@ -411,7 +411,7 @@
     },
     {
       "id": "desk_c1",
-      "label": "办公桌1",
+      "label": "Office Desk 1",
       "kind": "office_desk",
       "size": [
         0.9,
@@ -430,7 +430,7 @@
     },
     {
       "id": "desk_c2",
-      "label": "办公桌2",
+      "label": "Office Desk 2",
       "kind": "office_desk",
       "size": [
         0.9,
@@ -449,7 +449,7 @@
     },
     {
       "id": "chair_c1",
-      "label": "转椅1",
+      "label": "chair 1",
       "kind": "office_chair",
       "size": [
         0.63123,
@@ -481,7 +481,7 @@
     },
     {
       "id": "chair_c2",
-      "label": "转椅2",
+      "label": "chair 2",
       "kind": "office_chair",
       "size": [
         0.63123,
@@ -513,7 +513,7 @@
     },
     {
       "id": "monitor_c",
-      "label": "显示器",
+      "label": "display",
       "kind": "office_monitor",
       "size": [
         0.205,
@@ -545,7 +545,7 @@
     },
     {
       "id": "mug_c1",
-      "label": "马克杯1",
+      "label": "Mug 1",
       "kind": "mug",
       "size": [
         0.0924,
@@ -570,7 +570,7 @@
     },
     {
       "id": "mug_c2",
-      "label": "马克杯2",
+      "label": "Mug 2",
       "kind": "mug",
       "size": [
         0.0924,
@@ -595,7 +595,7 @@
     },
     {
       "id": "books_c1",
-      "label": "桌面书组",
+      "label": "Desk book set",
       "kind": "office_books",
       "size": [
         0.18014,
@@ -620,7 +620,7 @@
     },
     {
       "id": "books_c2",
-      "label": "桌面2书组",
+      "label": "Desk 2-book Group",
       "kind": "office_books",
       "size": [
         0.18014,
@@ -645,7 +645,7 @@
     },
     {
       "id": "bookcase_c1",
-      "label": "书柜1",
+      "label": "bookcase 1",
       "kind": "office_bookcase",
       "size": [
         0.418,
@@ -664,7 +664,7 @@
     },
     {
       "id": "bookcase_c2",
-      "label": "书柜2",
+      "label": "Bookcase 2",
       "kind": "office_bookcase",
       "size": [
         0.418,
@@ -683,7 +683,7 @@
     },
     {
       "id": "sidecab_c",
-      "label": "茶水边柜",
+      "label": "Tea side cabinet",
       "kind": "office_file_cabinet",
       "size": [
         0.703,
@@ -702,7 +702,7 @@
     },
     {
       "id": "bin_c",
-      "label": "台面收纳箱",
+      "label": "Countertop storage box",
       "kind": "bin",
       "size": [
         0.198,
@@ -727,7 +727,7 @@
     },
     {
       "id": "lamp_c",
-      "label": "台灯",
+      "label": "Desk lamp",
       "kind": "office_lamp",
       "size": [
         0.21,
@@ -746,7 +746,7 @@
     },
     {
       "id": "cooler_c",
-      "label": "饮水机",
+      "label": "water dispenser",
       "kind": "office_water_cooler",
       "size": [
         0.34,
@@ -765,7 +765,7 @@
     },
     {
       "id": "armchair_c",
-      "label": "窗边阅读椅",
+      "label": "Reading chair by window",
       "kind": "office_armchair",
       "size": [
         0.82,
@@ -797,7 +797,7 @@
     },
     {
       "id": "plant_c",
-      "label": "盆栽",
+      "label": "Potted plant",
       "kind": "office_plant",
       "size": [
         1.044,
@@ -1155,14 +1155,14 @@
   "semantic_layers": [
     {
       "id": "asset_kind",
-      "name": "官方资产类别",
+      "name": "Official asset category",
       "authority": "simulator"
     }
   ],
   "assumptions": [
-    "家具尺寸取自 Isaac 官方资产库 USD 几何界，物理参数未标定。",
-    "马克杯/书/收纳bin 的质量与摩擦为合成先验，沉降与接触以本次仿真回执为准。",
-    "光照为渲染起始设置，不是校准照度；不声称真实测量。"
+    "Furniture dimensions are taken from the Isaac official asset library USD geometry bounds; physical parameters are not calibrated.",
+    "Mass and friction for mugs/books/storage bins are synthetic priors; settling and contact are based on this simulation's receipt.",
+    "Lighting is the initial rendering setting, not calibrated illuminance; no claim of real measurement."
   ],
   "provenance": {
     "sources": [
@@ -1179,6 +1179,6 @@
     "generator": "bench-office100/scenes/gen_scene_programs.py v2-calibrated-facing",
     "created_by": "session-13742859-5f94-4ca8-ab53-2ffc86ae2e12",
     "revision": 4,
-    "notes": "Furniture kinds are official NVIDIA Isaac assets with measured bounding boxes; walls/floor/ceiling/rug are authored architecture, not object proxies. 本轮候选保持全部物体和已通过的灯/杯支撑；桌面前沿按南侧座椅使用者参照，台灯为右侧近人半桌。只调整view_0避开盆栽前景，并把两条书柜补光移至开口外。新原生图与验收尚未执行。 最新sf_1fabc75f26fa499d实拍显示柜格仍暗；仅复用两条书柜灯为开口前竖向宽面补光，木纹使用注册建议重复尺度。原生地板单平面没有拼块台阶。边柜与柜顶箱共同南移0.35m改善局部椅侧瓶颈；台灯/杯/参照/尺寸/全部8机位保持。新捕获和视觉验收尚未执行。"
+    "notes": "Furniture types are official NVIDIA Isaac assets with measured bounding boxes; walls, floors, ceilings, and rugs are authored architecture, not object proxies. This round retains all objects and previously approved lamp/cup supports. The desk front edge is referenced to the south-side seat user, with the desk lamp positioned on the right half of the desk near the user. Only view_0 is adjusted to avoid the potted plant foreground, and the two bookshelf fill lights are moved outside the opening. New native renders and acceptance tests have not yet been executed. The latest sf_1fabc75f26fa499d capture shows the cabinet shelves remain dark; only the two bookshelf lights are reused to provide vertical wide-surface fill lighting in front of the opening, with wood grain using the registered suggested repeat scale. The native floor is a single plane with no tiled steps. The sideboard and the box on top of it are moved 0.35m south to improve the local bottleneck on the chair side; the desk lamp, cup, references, dimensions, and all 8 camera positions remain unchanged. New captures and visual acceptance have not yet been executed."
   }
 }

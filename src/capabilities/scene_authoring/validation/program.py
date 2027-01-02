@@ -18,25 +18,18 @@ from capabilities.scene_authoring.catalog.native import ASSETS
 from capabilities.scene_authoring.catalog.native import NATIVE_MATERIALS
 from capabilities.scene_authoring.catalog.native_reference import validate_native_reference
 from capabilities.scene_authoring.catalog.environments import ENVIRONMENTS
-# 条件不成立时抛出明确的合同校验错误。
-def require(ok, message):
-    if not ok: raise ValueError(message)
-# 验证以字母或下划线开头、仅含字母数字下划线的场景标识。
+from capabilities.scene_authoring.validation.vectors import numbers, require
+
+# Validate scene identifiers starting with a letter or underscore and containing only alphanumerics and underscores.
 def ident(value):
     require(isinstance(value, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', value),
             f'invalid ID {value!r}: use letters, digits and underscores, starting with a letter or underscore')
     return value
-# 验证固定长度数值列表，要求有限且落在指定闭区间内。
-def numbers(value, length, lo, hi, context='vector'):
-    label = 'invalid vector' if context == 'vector' else context
-    require(isinstance(value, list) and len(value) == length, f'{label}: expected {length} numbers; got {value!r}')
-    require(all(type(v) in (float, int) and math.isfinite(v) and lo <= v <= hi for v in value),
-            f'{label}: expected finite numbers in [{lo}, {hi}]; got {value!r}')
-# 验证三个正数尺寸，限制其最大范围。
+# Validate three positive dimensions and limit their maximum range.
 def dimensions(value, context='size'):
     numbers(value, 3, 0, 1000, context)
     require(all(v > 0 for v in value), f'{context}: dimensions must be positive; got {value!r}')
-# 检查外观字段白名单、数值范围及已登记纹理，拒绝未实现的效果声明。
+# Validate appearance field whitelists, numeric ranges, and registered textures, rejecting unimplemented effect declarations.
 def validate_appearance(appearance,context='appearance'):
     require(isinstance(appearance,dict),f'{context}: appearance must be an object')
     unknown=set(appearance)-APPEARANCE_FIELDS
@@ -48,7 +41,7 @@ def validate_appearance(appearance,context='appearance'):
         require(isinstance(appearance['texture_id'],str) and appearance['texture_id'] in NATIVE_MATERIALS,'texture_id must be an operator-registered material ID')
     if 'uv_scale_m' in appearance:numbers(appearance['uv_scale_m'],2,.01,100)
     if 'texture_tint' in appearance:numbers(appearance['texture_tint'],3,0,1,'appearance.texture_tint')
-# 递归追加扩展元数据，同时保留已有记录的身份和内容约束。
+# Recursively append extended metadata while preserving identity and content constraints of existing records.
 def _merge_extension_value(base, added, path):
     """Append new metadata while retaining the identity of existing records."""
     if isinstance(base, dict) and isinstance(added, dict):
@@ -67,7 +60,7 @@ def _merge_extension_value(base, added, path):
         return merged
     require(base == added, f'extension overwrites existing metadata: {path}')
     return deepcopy(base)
-# 把规划器增量合并到场景副本，保持基础场景与原始提案不变。
+# Merge planner increments into scene copies, keeping the base scene and original proposals unchanged.
 def merge_scene_extension(base, added):
     """Merge a planner delta without mutating the base or the raw proposal."""
     require(isinstance(added, dict), 'scene must be an object')
@@ -89,7 +82,7 @@ def merge_scene_extension(base, added):
             merged[key] = _merge_extension_value(base[key], value, key) if key in base else deepcopy(value)
     merged['schema'] = merged['schema']
     return merged
-# 校验外力动作的动态目标、力大小、仿真步数及观察和接触约束。
+# Validate dynamic targets, force magnitude, simulation steps, and observation/contact constraints for external force actions.
 def _validate_force_action(action, objects):
     required = {'id', 'action', 'object_id', 'force_newtons'}
     optional = {'duration_steps', 'observe_steps', 'min_displacement_m', 'max_displacement_m',
@@ -111,24 +104,21 @@ def _validate_force_action(action, objects):
     minimum = action.get('min_displacement_m', .02)
     maximum = action.get('max_displacement_m', 1)
     require(0 < minimum <= maximum, 'apply_force displacement bounds must satisfy 0 < min <= max')
-# 校验可选字符串出现时非空且不超过指定长度。
+# Validate that optional strings, when present, are non-empty and do not exceed the specified length.
 def _optional_string(value, message='invalid string', max_len=200):
     require(isinstance(value, str) and 0 < len(value) <= max_len, message)
-# 校验值为列表且条目数量不超过上限。
+# Validate that the value is a list and the number of entries does not exceed the upper limit.
 def _bounded_list(value, max_len, message):
     require(isinstance(value, list) and len(value) <= max_len, message)
-# 验证主动启用的原生轨迹记录配置、采样和相关约束。
+# Validate natively enabled trajectory recording configurations, sampling, and related constraints.
 def _validate_spatialtree_recording(recording):
     """Validate the opt-in native trajectory recording settings."""
     require(isinstance(recording, dict), 'recording.spatialtree must be an object')
     require(set(recording) <= SPATIALTREE_RECORDING_FIELDS,
-            'recording.spatialtree accepts scenario_id and split; image size and fps come from actual capture settings')
+            'recording.spatialtree accepts scenario_id; image size and fps come from actual capture settings')
     if 'scenario_id' in recording:
         _optional_string(recording['scenario_id'], 'recording.spatialtree.scenario_id must be a non-empty string', 160)
-    if 'split' in recording:
-        require(isinstance(recording['split'], str) and recording['split'] in {'train', 'dev', 'test', 'sealed'},
-                'recording.spatialtree.split must be train, dev, test or sealed')
-# 校验从零步开始且严格递增的相机关键帧，位置与目标不能重合。
+# Validate camera keyframes starting from step zero with strictly increasing indices; position and target must not coincide.
 def _validate_camera_path(path):
     require(isinstance(path, list) and len(path) >= 2, 'recording.camera_path needs at least two keyframes')
     previous = -1
@@ -143,17 +133,18 @@ def _validate_camera_path(path):
                 'camera path position and target must differ')
         previous = frame['step']
     require(path[0]['step'] == 0, 'camera path must begin at step 0 relative to the first recording sample')
-# 验证三维尺寸或含中心与尺寸的房间式边界声明。
-def _validate_bounds(value, message='invalid bounds'):
+
+
+def _validate_bounds(value):
     """Accept either [x, y, z] size or {center, size} room-style bounds."""
     if isinstance(value, list):
         dimensions(value)
         return
-    require(isinstance(value, dict) and set(value) <= {'center', 'size'}, message)
-    require({'center', 'size'} <= set(value), message)
+    require(isinstance(value, dict) and set(value) == {'center', 'size'}, 'invalid bounds')
     numbers(value['center'], 3, -1000, 1000)
     dimensions(value['size'])
-# 检查场景扩展元数据结构，原生模拟器有效性仍由适配器后续验证。
+
+
 def _validate_scene_extensions(p, checks):
     """Validate open-ended v2 scene metadata without constraining generators.
 
@@ -172,7 +163,8 @@ def _validate_scene_extensions(p, checks):
         with checks.at(f'/rooms/{index}'):
             require(isinstance(room, dict), 'invalid room')
             require({'id', 'name', 'bounds'} <= set(room), 'room needs id, name and bounds')
-            require(set(room) <= {'id', 'name', 'bounds', 'floor_z', 'representation', 'geometry', 'semantic_role'}, 'invalid room fields')
+            require(set(room) <= {'id', 'name', 'bounds', 'floor_z', 'representation', 'geometry', 'semantic_role', 'enclosure'}, 'invalid room fields')
+            require(room.get('enclosure', 'closed') in {'closed', 'open'}, 'room enclosure must be closed or open')
             ident(room['id']); require(room['id'] not in room_ids, 'duplicate room ID')
             _optional_string(room['name'], 'invalid room name')
             _validate_bounds(room['bounds'])
@@ -503,7 +495,7 @@ def _validate_scene_extensions(p, checks):
                                 for item in obj[field]), message)
 
     return p
-# 收集对象种类与部件声明的全部不匹配问题，不改写场景提案。
+# Collect all mismatch issues for object types and part declarations without rewriting scene proposals.
 def part_contract_errors(p):
     """Locate all kind/parts mismatches without changing the proposed scene."""
     errors=[]
@@ -520,7 +512,7 @@ def part_contract_errors(p):
             if isinstance(part,dict) and part.get('shape') not in {'box','sphere','cylinder'}:
                 errors.append(f'{prefix}/parts/{pi}/shape: invalid part shape {part.get("shape")!r}; allowed: box, sphere, cylinder')
     return errors
-# 逐项验证对象和命名材质中的外观合同，返回所有可读错误。
+# Validate appearance contracts in objects and named materials item by item, returning all readable errors.
 def appearance_contract_errors(p):
     errors=[]
     for section in ('objects','materials'):
@@ -534,7 +526,7 @@ def appearance_contract_errors(p):
     return errors
 
 
-# 批量校验对象字段、表示方式、尺寸、物理和关联引用的合同。
+# Batch validate contracts for object fields, representations, dimensions, physics, and associated references.
 def _validate_object_fields(obj, index, checks):
     path = f'/objects/{index}'
     if not checks.require(path, isinstance(obj, dict), 'invalid object'):
@@ -551,7 +543,7 @@ def _validate_object_fields(obj, index, checks):
                    f'Allowed optional fields={sorted(optional)}; provenance belongs to top-level, '
                    'while object notes belong in metadata/source_ref', object_id=object_id)
 
-    # 仅校验已经声明的对象字段，并为错误绑定对象标识及完整路径。
+    # Validate only declared object fields, binding error object identifiers and full paths.
     def check(field, function, *args):
         if field not in obj:
             return False
@@ -602,7 +594,34 @@ def _validate_object_fields(obj, index, checks):
         physics = obj.get('physics', {})
         require(isinstance(physics, dict), 'invalid physics properties')
         require(set(physics) <= {'static_friction', 'dynamic_friction', 'restitution',
-                                'mass_source', 'collider'}, 'invalid physics properties')
+                                'mass_source', 'collider', 'gravity_enabled', 'linear_damping',
+                                'angular_damping', 'center_of_mass', 'diagonal_inertia', 'principal_axes',
+                                'density_kg_m3', 'starts_asleep', 'kinematic_enabled', 'collision_enabled',
+                                'linear_velocity_m_s', 'angular_velocity_deg_s'}, 'invalid physics properties')
+        for key in ('gravity_enabled', 'starts_asleep', 'kinematic_enabled', 'collision_enabled'):
+            if key in physics:
+                require(type(physics[key]) is bool, key + ' must be boolean')
+        for key in ('linear_damping', 'angular_damping'):
+            if key in physics:
+                numbers([physics[key]], 1, 0, math.inf, key)
+        for key in ('center_of_mass', 'linear_velocity_m_s', 'angular_velocity_deg_s'):
+            if key in physics:
+                numbers(physics[key], 3, -math.inf, math.inf, key)
+        if 'density_kg_m3' in physics:
+            numbers([physics['density_kg_m3']], 1, 0, math.inf, 'density_kg_m3')
+            require(physics['density_kg_m3'] > 0, 'density_kg_m3 must be positive')
+        if 'principal_axes' in physics:
+            numbers(physics['principal_axes'], 4, -1, 1, 'principal_axes')
+            require(math.isclose(math.hypot(*physics['principal_axes']), 1, abs_tol=1e-3),
+                    'principal_axes must be a unit quaternion [w,x,y,z]')
+        if 'diagonal_inertia' in physics:
+            numbers(physics['diagonal_inertia'], 3, 0, math.inf, 'diagonal_inertia')
+            require(min(physics['diagonal_inertia']) > 0, 'principal moments of inertia must be positive')
+        if not obj.get('dynamic'):
+            require(not set(physics).intersection({'linear_damping','angular_damping','center_of_mass','diagonal_inertia',
+                    'principal_axes','density_kg_m3','starts_asleep','kinematic_enabled',
+                    'linear_velocity_m_s','angular_velocity_deg_s'})
+                    and not physics.get('gravity_enabled'), 'rigid-body parameters need a dynamic object')
         for key, maximum in (('static_friction', 3), ('dynamic_friction', 3), ('restitution', 1)):
             if key in physics:
                 checks.check(path + '/physics/' + key, numbers, [physics[key]], 1, 0,
@@ -627,9 +646,10 @@ def _validate_object_fields(obj, index, checks):
                           context + ': dynamic must be boolean')
     if dynamic_valid:
         mass = obj.get('mass_kg')
+        auto_mass = isinstance(physics, dict) and 'density_kg_m3' in physics and mass == 0
         check('mass_kg', require, type(mass) in (float, int) and math.isfinite(mass) and
-              (.001 if obj['dynamic'] else 0) <= mass <= 1000000,
-              context + ': invalid mass_kg; dynamic bodies require mass >= 0.001, '
+              (.001 if obj['dynamic'] and not auto_mass else 0) <= mass <= 1000000,
+              context + ': invalid mass_kg; dynamic bodies require mass >= 0.001 or zero with density_kg_m3, '
               'static bodies allow unused mass=0')
     check('support', require, isinstance(obj.get('support'), str),
           context + ': support must be ground or an object ID')
@@ -666,16 +686,34 @@ def _validate_object_fields(obj, index, checks):
                                  part_context + '.' + field, object_id=object_id)
 
 
-# 独立校验相机字段、位姿、光学参数和位置目标不重合条件。
-def _validate_camera_fields(camera, index, checks):
+# Independently validate camera fields, poses, optical parameters, and non-coincident position targets.
+def _validate_camera_fields(camera, index, checks, object_ids):
     path = f'/cameras/{index}'
     if not checks.require(path, isinstance(camera, dict), f'camera {index}: must be an object'):
         return
     fields = {'position', 'target', 'id', 'up', 'focal_length_mm', 'horizontal_aperture_mm',
-              'role', 'allow_external'}
+              'role', 'allow_external', 'exposure', 'required_object_ids', 'label'}
     checks.require(path, {'position', 'target'} <= set(camera) <= fields,
                    f'camera {index}: fields are position,target and optional '
-                   'id,up,focal_length_mm,horizontal_aperture_mm,role,allow_external')
+                   'id,up,focal_length_mm,horizontal_aperture_mm,role,allow_external,exposure,'
+                   'required_object_ids,label')
+    if 'label' in camera:
+        checks.require(path + '/label', isinstance(camera['label'], str) and bool(camera['label'].strip()),
+                       'camera label must be a nonempty string')
+    if 'required_object_ids' in camera:
+        targets = camera['required_object_ids']
+        target_path = path + '/required_object_ids'
+        if checks.require(target_path, isinstance(targets, list) and
+                          0 < len(targets) <= SCENE_V2_MAX_OBJECTS,
+                          'required_object_ids must be a nonempty list of scene object IDs'):
+            seen = set()
+            for target_index, target in enumerate(targets):
+                if checks.require(f'{target_path}/{target_index}',
+                                  isinstance(target, str) and target in object_ids,
+                                  'camera target must name a declared scene object'):
+                    checks.require(f'{target_path}/{target_index}', target not in seen,
+                                   'duplicate required camera target')
+                    seen.add(target)
     if 'id' in camera:
         checks.check(path + '/id', ident, camera['id'])
     position_ok = checks.check(path + '/position', numbers, camera.get('position'), 3,
@@ -692,6 +730,9 @@ def _validate_camera_fields(camera, index, checks):
             checks.require(path + '/' + field, type(value) in (int, float) and
                            math.isfinite(value) and value > 0,
                            f'camera {index}.{field}: expected a positive finite number')
+    if 'exposure' in camera:
+        from capabilities.scene_authoring.cameras.exposure import validate_exposure
+        checks.check(path + '/exposure', validate_exposure, camera['exposure'])
     if 'up' in camera:
         up_ok = checks.check(path + '/up', numbers, camera['up'], 3, -math.inf, math.inf,
                               f'camera {index}.up')
@@ -711,7 +752,17 @@ def _validate_camera_fields(camera, index, checks):
                        f'camera {index}.allow_external: expected a boolean')
 
 
-# 汇总场景中各独立字段和记录的合同错误，不自动修补非法提案。
+# Aggregate contract errors from independent fields and records in the scene, without auto-patching invalid proposals.
+def is_auxiliary_scene_object(obj):
+    if not isinstance(obj, dict):
+        return False
+    metadata = obj.get('metadata')
+    return (isinstance(metadata, dict) and metadata.get('auxiliary') is True
+            or bool(re.match(
+                r'^(?:marker_p_\d+(?:_|$)|(?:measurement|calibration|annotation|debug)_(?:marker|pin|helper)(?:_|$))',
+                str(obj.get('id', '')), re.IGNORECASE)))
+
+
 def program_contract_issues(program):
     """Batch all independent fields/records; never patch a malformed proposal."""
     from capabilities.scene_authoring.validation.contract_diagnostics import ContractDiagnostics
@@ -735,6 +786,10 @@ def program_contract_issues(program):
     for index, obj in checks.records(objects, '/objects', SCENE_V2_MAX_OBJECTS,
                                      'entity count exceeds execution budget', minimum=1):
         _validate_object_fields(obj, index, checks)
+        if is_auxiliary_scene_object(obj):
+            checks.require(f'/objects/{index}', False,
+                           'Remove auxiliary geometry and use coordinates or landmarks on real objects',
+                           object_id=obj.get('id'))
         if isinstance(obj, dict) and isinstance(obj.get('id'), str):
             checks.require(f'/objects/{index}/id', obj['id'] not in ids, 'duplicate ID',
                            object_id=obj['id'])
@@ -745,7 +800,7 @@ def program_contract_issues(program):
     camera_ids = set()
     for index, camera in checks.records(program.get('cameras'), '/cameras', 64,
                                         'camera count exceeds execution budget', minimum=1):
-        _validate_camera_fields(camera, index, checks)
+        _validate_camera_fields(camera, index, checks, ids)
         if isinstance(camera, dict) and isinstance(camera.get('id'), str):
             checks.require(f'/cameras/{index}/id', camera['id'] not in camera_ids,
                            f'camera {index}: duplicate id')
@@ -758,7 +813,7 @@ def program_contract_issues(program):
     return checks.issues
 
 
-# 执行完整场景合同校验，有问题时抛出结构化异常，否则返回原对象。
+# Perform full scenario contract validation, throwing a structured exception on failure or returning the original object otherwise.
 def validate_program(p):
     from capabilities.scene_authoring.validation.contract_diagnostics import ProgramValidationError
     issues = program_contract_issues(p)

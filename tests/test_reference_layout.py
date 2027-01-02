@@ -5,6 +5,7 @@ import numpy as np
 from capabilities.scene_authoring.geometry.reference_layout import (
     _mesh_fit,
     analyze_reference_layout,
+    ground_camera_pose,
     scene_camera_calibration,
 )
 
@@ -93,6 +94,26 @@ class ReferenceLayoutTests(unittest.TestCase):
         self.assertEqual(result['objects'][1]['depth']['relative_forward_rank'], 1)
         self.assertNotIn('camera_position_m', result['objects'][0])
         self.assertNotIn('projected_size_m', result['objects'][0])
+
+    def test_floor_depth_fixes_camera_height_and_completed_mask_only_affects_extent(self):
+        height = .6
+        yy, xx = np.indices((80, 100))
+        floor = yy > 46
+        depth = np.full((80,100), 30.)
+        depth[floor] = height * 100 / (yy[floor] - 40)
+        pose = ground_camera_pose(depth, floor, self.intrinsics)
+        self.assertAlmostEqual(pose[2, 3], height)
+        self.assertAlmostEqual(np.linalg.det(pose[:3,:3]), 1)
+        self.assertIsNone(ground_camera_pose(np.ones_like(depth), floor, self.intrinsics))
+        visible = self.mask(20, 15, 30, 30)
+        completed = self.mask(10, 15, 30, 30)
+        depth[visible > 0] = 2.
+        obj = analyze_reference_layout(depth, [{'object_id':'box','mask':visible,'extent_mask':completed}],
+                                       self.image_size, depth_type='metric_depth', units='m',
+                                       intrinsics_px=self.intrinsics)['objects'][0]
+        self.assertEqual(obj['depth']['distance_m'], 2.)
+        self.assertAlmostEqual(obj['projected_size_m']['width_m'], .4)
+        self.assertEqual(obj['mask']['visible_pixels'], 150)
 
     def test_scene_camera_calibration_derives_pixel_intrinsics_and_world_pose(self):
         camera = {'position': [0, 0, 2], 'target': [0, 1, 2], 'up': [0, 0, 1],

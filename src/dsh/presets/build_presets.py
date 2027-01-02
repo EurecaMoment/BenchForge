@@ -12,18 +12,27 @@ else:
 yaml = base.yaml
 
 
-# 组合自有预设与宿主入口，关闭被替代的 SQLite 查询并按部署方式添加模型补丁。
+# Combine custom presets with host entry points, disable replaced SQLite queries, and add model patches according to the deployment method.
 def build(standard, python, config_path, service_config, *, package_imports=False):
     entries = definition.build(standard, python, service_config, config_path=config_path,
                                package_imports=package_imports)
     # This is the upstream Loader identity, disabled before our Host provider mounts.
     models = [] if package_imports else base.model_patches(config_path)
-    profile = [{'id': 'session-query-sqlite', 'disabled': True}, {'insert': entries}, *models]
+    # BenchForge progress comes from production receipts and the task tree.
+    # Periodic prose competes with production for the same model route.
+    profile = [{'id': 'session-query-sqlite', 'disabled': True},
+               {'id': 'timeline-experimental', 'config': {'reportsEnabled': False}},
+               {'insert': entries}, *models]
+    if not package_imports:
+        # The checkout bundle lives outside the profile module inventory.
+        profile.append({'id': 'hmr', 'config': {'root': [
+            str(base.DSH_ROOT / 'dist' / name) for name in ('scene-tools.mjs', 'workbench.mjs')
+        ]}})
     base.configure_context_policy(profile, models)
     return profile
 
 
-# 解析构建路径与解释器设置，生成可移植或本机专用的预设 YAML。
+# Parse build paths and interpreter settings to generate portable or native-specific preset YAML.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     base.add_source_arguments(parser)

@@ -245,8 +245,7 @@
     "question": "Task-specific question",
     "evidence_id": "image-1",
     "answer_field": "answer",
-    "template": "task-template",
-    "split": "dev"
+    "template": "task-template"
   },
   "limitations": "JSON pointer replay verifies how outputs were derived from supplied source files. Use simulator or official source evidence for ground truth. Core does not provide an adversarial sandbox.",
   "evidence_contract": {

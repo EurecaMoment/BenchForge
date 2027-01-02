@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一键重启：重启 BenchForge 与 DSH Web；同一 PostgreSQL 项目继续运行。
+# Restart BenchForge and DSH Web while keeping the PostgreSQL project running.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

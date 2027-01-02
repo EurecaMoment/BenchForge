@@ -84,6 +84,23 @@ class SceneSourceEvidenceTests(unittest.TestCase):
         return source.capture_source_evidence(self.store, self.task, self.directory, self.program,
                                               self.report, self.evidence, self.brief)
 
+    def test_incomplete_plan_selection_uses_only_the_original_authenticated_snapshot(self):
+        constraint = self.plan_doc['inputs']['scene_selection']
+        del constraint['schema'], constraint['version']
+        write(self.plan, self.plan_doc)
+        # Keep the timestamp relation explicit on coarse filesystems.
+        later = self.selection.stat().st_mtime_ns + 1_000_000
+        os.utime(self.plan, ns=(later, later))
+        stat = self.plan.stat()
+        self.brief['plan_version'] = [stat.st_size, stat.st_mtime_ns]
+        with access_context(self.access):
+            frozen = source.freeze_submission_selection(self.brief, self.program)
+            self.assertEqual((frozen['status'], frozen['selection_version']), ('verified', 1))
+            write(self.selection, {**self.saved, 'version': 2})
+            os.utime(self.selection, ns=(later + 1_000_000, later + 1_000_000))
+            invalid = source.freeze_submission_selection(self.brief, self.program)
+            self.assertEqual(invalid['status'], 'conflict')
+
     def test_existing_capture_recovers_from_service_and_session_not_program_claims(self):
         result = self.verify()
         self.assertEqual((result['status'], result['source_kind'], result['selected_scene_count']),
@@ -94,6 +111,29 @@ class SceneSourceEvidenceTests(unittest.TestCase):
         self.capture_files()
         self.assertEqual(self.verify()['status'], 'conflict')
 
+    def test_relocated_selection_reads_only_exact_current_session_record(self):
+        previous = self.root / 'previous-checkout' / 'scene-library' / 'selections' / self.selection.name
+        self.plan_doc['inputs']['scene_selection']['selection_path'] = str(previous)
+        self.plan_doc['assessment']['scenes']['selection_path'] = str(previous)
+        write(self.plan,self.plan_doc)
+        stat = self.plan.stat()
+        self.brief['plan_version'] = [stat.st_size,stat.st_mtime_ns]
+        with access_context(self.access):
+            frozen = source.freeze_submission_selection(self.brief,self.program)
+        self.assertEqual(frozen['status'],'verified')
+        self.assertEqual(frozen['selection_path'],str(self.selection))
+        self.assertEqual(frozen['declared_selection_path'],str(previous))
+        write(self.selection,{**self.saved,'allow_new_scenes':False})
+        with access_context(self.access):
+            self.assertEqual(source.freeze_submission_selection(self.brief,self.program)['status'],'conflict')
+        write(self.selection,self.saved)
+        foreign=previous.with_name('another-session.json')
+        self.plan_doc['inputs']['scene_selection']['selection_path']=str(foreign)
+        self.plan_doc['assessment']['scenes']['selection_path']=str(foreign)
+        write(self.plan,self.plan_doc);stat=self.plan.stat();self.brief['plan_version']=[stat.st_size,stat.st_mtime_ns]
+        with access_context(self.access):
+            self.assertEqual(source.freeze_submission_selection(self.brief,self.program)['status'],'conflict')
+
     def test_future_submission_survives_workbench_edit_historical_guess_does_not(self):
         with access_context(self.access):
             self.submission['workbench_selection'] = source.freeze_submission_selection(self.brief, self.program)
@@ -101,6 +141,33 @@ class SceneSourceEvidenceTests(unittest.TestCase):
         self.assertEqual(self.verify()['status'], 'verified')
         self.submission.pop('workbench_selection')
         self.assertEqual(self.verify()['status'], 'unverified')
+
+    def test_same_scene_refinement_retains_verified_selection_after_workbench_edit(self):
+        prior = self.verify()
+        retained = ('program.json',)
+        write(self.directory / 'program.json', self.program)
+        write(self.directory / 'capture/report.json', self.report)
+        write(self.directory / 'capture/evidence.json', self.evidence)
+        versions = {name: [path.stat().st_size, path.stat().st_mtime_ns]
+                    for name in (*retained, 'capture/report.json', 'capture/evidence.json')
+                    for path in [self.directory / name]}
+        write(self.directory / 'scene_acceptance.json', {
+            'scene_source_receipt': prior, 'scene_id': self.program['scene_id'],
+            'capture_token': self.report['token'], 'evidence_versions': versions,
+        })
+        write(self.selection, {**self.saved, 'version': 2, 'allow_new_scenes': False})
+        with access_context(self.access), patch.object(
+                source, 'read_owned_resource', side_effect=lambda path, **kwargs: (
+                    Path(path).read_bytes(), [Path(path).stat().st_size, Path(path).stat().st_mtime_ns])):
+            verified = source.freeze_submission_selection(
+                self.brief, self.program, root=self.root, prior_scene_directory=self.directory)
+            self.assertEqual((verified['status'], verified['selection_version']), ('verified', 1))
+            unverified = source.freeze_submission_selection(self.brief, self.program)
+            self.assertEqual(unverified['status'], 'unverified')
+            unrelated = source.freeze_submission_selection(
+                self.brief, {**self.program, 'scene_id': 'other'},
+                root=self.root, prior_scene_directory=self.directory)
+            self.assertEqual(unrelated['status'], 'conflict')
 
     def test_conflicting_capture_and_foreign_plan_operation_fail_closed(self):
         self.evidence['token'] = 'another-capture'

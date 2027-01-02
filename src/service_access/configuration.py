@@ -1,6 +1,7 @@
 """Resolve the provider settings used by DSH and the production service."""
 
 import math
+from pathlib import Path
 import re
 from ipaddress import IPv6Address
 from pathlib import PurePosixPath, PureWindowsPath
@@ -23,7 +24,7 @@ MODEL_FIELDS = {
 HTTP_FIELDS = {'url', 'model', 'token_env', 'timeout_seconds', 'request_defaults'}
 
 
-# 选择唯一配置了主模型的语言模型提供方，多主提供方同时启用时报错。
+# Select the unique language model provider configured with a primary model; error if multiple primary providers are enabled.
 def llm_provider_name(config):
     providers = config.get('providers', {})
     active = [name for name in LLM_PROVIDERS if providers.get(name, {}).get('model')]
@@ -32,7 +33,7 @@ def llm_provider_name(config):
     return active[0] if active else LLM_PROVIDER
 
 
-# 合并主模型设置与指定角色覆盖，返回独立配置对象。
+# Merge main model settings with specified role overrides, returning an independent configuration object.
 def selected_model(config, role):
     spec = dict(config.get('providers', {}).get(llm_provider_name(config), {}))
     roles = spec.pop('roles', {})
@@ -49,14 +50,8 @@ class SceneReviewConfigurationError(ValueError):
     """The review route must be corrected before retrying the retained images."""
 
 
-def scene_review_model(config, context):
-    """Resolve a selected DSH route using operator-owned endpoint settings."""
-    primary = config.get("providers", {}).get(llm_provider_name(config), {})
-    if primary.get("roles", {}).get("scene"):
-        spec = selected_model(config, "scene")
-        if spec.get("api") == "openai-responses":
-            return {**spec, "provider": "scene"}
-        return None  # Preserve the service's existing explicit Chat Completions route.
+def session_model(config, context, *, require_images=False):
+    """Resolve the current DSH model using operator-owned endpoint settings."""
     if context is None or context.review_provider is None:
         return None
     provider = context.review_provider
@@ -65,7 +60,7 @@ def scene_review_model(config, context):
     model = context.review_model
     if spec.get("model") != model or not spec.get("url"):
         raise SceneReviewConfigurationError(f"Scene review route {provider}/{model} is not in the BenchForge model configuration")
-    if "input" in spec and "image" not in spec["input"]:
+    if require_images and "input" in spec and "image" not in spec["input"]:
         raise SceneReviewConfigurationError(f"Scene review model {provider}/{model} does not accept images")
     api = spec.get("api", "openai-completions")
     if api not in {"openai-completions", "openai-responses"}:
@@ -75,19 +70,49 @@ def scene_review_model(config, context):
     return {**spec, "provider": provider, "api": api, "reasoning_effort": effort}
 
 
-# 去除推理端点后缀，得到兼容接口的基础地址。
+def scene_review_model(config, context):
+    """Resolve the visual review route, including an explicit scene override."""
+    primary = config.get("providers", {}).get(llm_provider_name(config), {})
+    if primary.get("roles", {}).get("scene"):
+        spec = selected_model(config, "scene")
+        if spec.get("api") == "openai-responses":
+            return {**spec, "provider": "scene"}
+        return None  # Preserve the service's existing explicit Chat Completions route.
+    return session_model(config, context, require_images=True)
+
+
+def sketch_review_model(config, context):
+    """Keep image inventory and cross-image review on the model selected in this conversation."""
+    return session_model(config, context, require_images=True) or scene_review_model(config, context)
+
+
+# Remove inference endpoint suffix to obtain base address for compatible interface.
 def llm_base_url(url):
     return url.rstrip('/').removesuffix('/chat/completions').removesuffix('/responses')
 
 
-# 按工具与模型提供方映射取得对应服务配置。
+# Retrieve the corresponding service configuration based on tool and model provider mappings.
 def model_settings(config, tool):
     return config.get('providers', {}).get(MODEL_PROVIDERS[tool], {})
 
 
-# 取得规范 Isaac Sim 提供方的设置，未配置时返回空对象。
+# Retrieve settings for the canonical Isaac Sim provider, returning an empty object if unconfigured.
 def isaac_config(config):
     return config.get('providers', {}).get(ISAAC_PROVIDER, {})
+
+
+def capture_request_settings(settings):
+    """Keep scheduling capacity outside the immutable native capture request."""
+    result = {key: value for key, value in settings.items() if key not in {'max_concurrent_captures', 'capture_workers', 'default_view_render_mode'}}
+    if isinstance(result.get('artifacts'), dict):
+        artifacts = {key: value for key, value in result['artifacts'].items() if key != 'shared_upload_root'}
+        if artifacts:
+            result['artifacts'] = artifacts
+        else:
+            result.pop('artifacts')
+    if isinstance(result.get('unified_capture'), dict):
+        result['unified_capture'] = capture_request_settings(result['unified_capture'])
+    return result
 
 
 def isaac_unified_settings(settings):
@@ -96,7 +121,7 @@ def isaac_unified_settings(settings):
     return {**{key: value for key, value in settings.items() if key != 'unified_capture'}, **options}
 
 
-# 校验 gRPC 主机与端口并规范 IPv6 地址，返回可连接的端点。
+# Validate gRPC host and port, normalize IPv6 addresses, and return a connectable endpoint.
 def isaac_endpoint(grpc):
     host = grpc.get('host')
     if (not isinstance(host, str) or not host or host.upper().startswith('YOUR_')
@@ -117,12 +142,12 @@ def isaac_endpoint(grpc):
     return f'{host}:{port}'
 
 
-# 读取原生采集超时，未指定时使用默认秒数。
+# Read the native collection timeout; use the default seconds if unspecified.
 def capture_timeout(isaac):
     return isaac.get('capture_timeout_seconds', 1800)
 
 
-# 校验绝对 HTTP 服务基础地址，拒绝凭据、查询参数及片段。
+# Validate absolute HTTP service base URLs, rejecting credentials, query parameters, and fragments.
 def _configured_url(value, field):
     try:
         parts = urlsplit(value) if isinstance(value, str) else None
@@ -135,7 +160,7 @@ def _configured_url(value, field):
     raise ValueError(f'{field} must be an absolute HTTP or HTTPS base URL without credentials')
 
 
-# 校验已知模型与仿真提供方的配置结构、端点、模型及允许字段。
+# Validate configuration structure, endpoints, models, and allowed fields for known model and simulation providers.
 def validate_providers(config):
     providers = config['providers']
     if not isinstance(providers, dict):
@@ -182,9 +207,49 @@ def validate_providers(config):
                 raise ValueError(f'{field}.input must be a list of text or image modalities')
     isaac = isaac_config(config)
     field = f'providers.{ISAAC_PROVIDER}'
-    _validate_fields(isaac, field, {'grpc', 'capture_timeout_seconds', 'max_concurrent_captures',
+    _validate_fields(isaac, field, {'grpc', 'capture_timeout_seconds', 'max_concurrent_captures', 'capture_workers',
                                   'image_size', 'samples_per_pixel', 'asset_sources', 'interactive_preview',
-                                  'mesh_assets', 'unified_capture', 'trajectory_asset_roots'})
+                                  'mesh_assets', 'unified_capture', 'trajectory_asset_roots', 'environment_sources', 'artifacts',
+                                  'default_view_render_mode', 'mesh_pbr_channels'})
+    if 'mesh_pbr_channels' in isaac and type(isaac['mesh_pbr_channels']) is not bool:
+        raise ValueError(f'{field}.mesh_pbr_channels must be a boolean')
+    if isaac.get('default_view_render_mode') not in (None, 'hybrid', 'path_trace'):
+        raise ValueError(f'{field}.default_view_render_mode must be hybrid or path_trace')
+    if 'capture_workers' in isaac:
+        endpoints = isaac['capture_workers']
+        if not isinstance(endpoints, list) or not 1 <= len(endpoints) <= 32:
+            raise ValueError(f'{field}.capture_workers must list 1..32 distinct gRPC worker addresses')
+        addresses = set()
+        for endpoint in endpoints:
+            if not isinstance(endpoint, str):
+                raise ValueError(f'{field}.capture_workers must contain host:port strings')
+            address = urlsplit('//' + endpoint)
+            canonical = isaac_endpoint({'host': address.hostname, 'port': address.port})
+            if canonical != endpoint or canonical in addresses:
+                raise ValueError(f'{field}.capture_workers requires distinct canonical host:port addresses')
+            addresses.add(canonical)
+    environments = isaac.get('environment_sources', {})
+    if not isinstance(environments, dict):
+        raise ValueError(f'{field}.environment_sources must map registered environment IDs to local files')
+    for identity, path in environments.items():
+        if (not isinstance(identity, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', identity)
+                or not isinstance(path, str) or not Path(path).is_absolute()):
+            raise ValueError(f'{field}.environment_sources requires registered IDs and absolute file paths')
+    artifacts = isaac.get('artifacts', {})
+    if not isinstance(artifacts, dict):
+        raise ValueError(f'{field}.artifacts must be an object')
+    _validate_fields(artifacts, field + '.artifacts', {'shared_download_roots', 'shared_upload_root', 'chunk_bytes'})
+    if 'shared_upload_root' in artifacts:
+        upload_root = artifacts['shared_upload_root']
+        if not isinstance(upload_root, str) or not Path(upload_root).is_absolute():
+            raise ValueError(f'{field}.artifacts.shared_upload_root must be an absolute directory')
+    if 'chunk_bytes' in artifacts and (type(artifacts['chunk_bytes']) is not int or artifacts['chunk_bytes'] <= 0):
+        raise ValueError(f'{field}.artifacts.chunk_bytes must be a positive integer')
+    download_roots = artifacts.get('shared_download_roots', [])
+    if not isinstance(download_roots, list) or any(
+            not isinstance(root, str) or not (PurePosixPath(root).is_absolute() or PureWindowsPath(root).is_absolute())
+            for root in download_roots):
+        raise ValueError(f'{field}.artifacts.shared_download_roots must list absolute directories')
     roots = isaac.get('trajectory_asset_roots', {})
     if not isinstance(roots, dict):
         raise ValueError(f'{field}.trajectory_asset_roots must map simulator endpoints to absolute directories')
@@ -282,13 +347,13 @@ def _validate_isaac_grpc(grpc, field):
         raise ValueError(f'{field}.timeout_seconds must be a positive integer')
 
 
-# 拒绝配置对象中超出指定允许集合的字段，指出出错配置位置。
+# Reject fields in configuration objects that exceed the specified allowed set, indicating the erroneous configuration location.
 def _validate_fields(config, name, fields):
     if unknown := config.keys() - fields:
         raise ValueError(f'{name} has unknown settings: {", ".join(sorted(unknown))}')
 
 
-# 要求凭据通过合法环境变量名引用，拒绝直接嵌入令牌或 API 密钥。
+# Require credentials to be referenced via valid environment variable names; reject directly embedded tokens or API keys.
 def _validate_token(config, name):
     token = config.get('token_env')
     if token is not None and (not isinstance(token, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', token)):

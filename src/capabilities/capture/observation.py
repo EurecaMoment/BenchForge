@@ -1,17 +1,17 @@
 """Small production observations and bounded waits without model polling spam."""
 import json
+import re
 import time
 
 TERMINAL={'SUCCEEDED','FAILED_FINAL','CANCELED'}
 
 
-# 提取可唤醒等待者的阶段与错误标记，字节进度只用于展示。
 def progress_marker(progress):
     """Wake on a new stage or error; byte progress remains display data."""
     return {k:progress[k] for k in ('stage','error','errors','interrupted') if k in progress}
 
 
-# 从任务目录提取质量检查结论，并结合完成状态标明结果可用性。
+# Extract quality check conclusions from the task directory and indicate result availability based on completion status.
 def quality_outcome(folder, complete):
     review_path=folder/'scene_review.json'
     review=json.loads(review_path.read_text(encoding='utf8')) if review_path.is_file() else {}
@@ -39,7 +39,14 @@ def quality_outcome(folder, complete):
     return result
 
 
-# 压缩采集结果为可观察事实，避免重复返回完整资产和材质清单。
+def _view_files(capture, suffix):
+    """Only numbered views are frames. Labels and derived images share their prefix."""
+    for path in capture.glob(f'view_*.{suffix}'):
+        if re.fullmatch(r'view_[0-9]+', path.stem) and path.is_file():
+            yield path
+
+
+# Compress collection results into observable facts, avoiding redundant returns of full asset and material lists.
 def capture_result(folder, result):
     """Expose capture facts without repeating the full asset/material inventory."""
     source=folder/'capture/report.json'
@@ -51,8 +58,10 @@ def capture_result(folder, result):
     summary={key:report[key] for key in ('status','frames','renderable','errors','render_settings','capture_scope','render_qa') if key in report}
     summary.update(source_path=str(source),available=bool(report))
     views=[]
-    for path in sorted((folder/'capture').glob('view_*.json')):
+    for path in sorted(_view_files(folder/'capture', 'json')):
         frame=json.loads(path.read_text(encoding='utf8'))
+        if not isinstance(frame, dict) or frame.get('frame_id') != path.stem:
+            continue
         camera=frame.get('camera',{})
         objects=frame.get('objects',[])
         views.append({'frame_id':frame['frame_id'],'source_path':str(path.with_suffix('.png')),
@@ -79,7 +88,7 @@ def capture_scene_identity(task):
     return {'capture_scene_key': scene_fingerprint(key)} if key else {}
 
 
-# 读取采集运行及其子任务状态，形成带游标的统一观察结果。
+# Read collection runs and subtask states to form a unified observation result with cursors.
 def observe(store, run_id):
     snap=store.snapshot(run_id);rows=[]
     for task in snap['tasks']:
@@ -103,7 +112,7 @@ def observe(store, run_id):
         row.update(capture_scene_identity(task))
         captured=[]
         for prior in sorted(folder.parent.glob('revision_*'),key=lambda p:int(p.name.split('_')[-1])):
-            views=len(list((prior/'capture').glob('view_*.png')))
+            views=sum(1 for _ in _view_files(prior/'capture', 'png'))
             if views:captured.append({'revision':int(prior.name.split('_')[-1]),'views':views,'action_traces':len(list((prior/'capture').glob('interaction_*_trajectory.json')))})
         row['evidence']={'tool':'benchforge_scene_evidence','captured_revisions':captured,'release_required_for_read':False}
         if unit.get('workflow')=='asset' and task.get('result'):
@@ -141,7 +150,7 @@ def observe(store, run_id):
         if snap['state']=='CANCELED':
             row['next_action']='inspect_remote_cancellation' if task.get('lease_owner') else 'inspect_evidence'
         if complete:
-            row['summary']={k:complete[k] for k in ('accepted','target_items','frames','split','shortfall','publication_status','scene_quality_passed','interaction_validated','scene_self_contained') if k in complete}
+            row['summary']={k:complete[k] for k in ('accepted','target_items','frames','shortfall','publication_status','scene_quality_passed','interaction_validated','scene_self_contained') if k in complete}
             row['downloads']=[p.relative_to(folder).as_posix() for p in (folder/'release').glob('*.zip')]
         rows.append(row)
     # An opaque equality cursor, not a hash or an artifact-integrity check.
@@ -150,7 +159,7 @@ def observe(store, run_id):
             'tasks':rows,'cursor':cursor,'next_poll_seconds':0 if snap['state'] in TERMINAL else 60}
 
 
-# 等待采集游标变化或超时，等待期间检查取消状态。
+# Wait for collection cursor changes or timeout, checking cancellation status during the wait.
 def wait_for_change(store,run_id,cursor=None,timeout_seconds=60,stop=None):
     if type(timeout_seconds) is not int or not 1<=timeout_seconds<=60:raise ValueError('timeout_seconds must be 1..60')
     started=time.monotonic();value=observe(store,run_id)

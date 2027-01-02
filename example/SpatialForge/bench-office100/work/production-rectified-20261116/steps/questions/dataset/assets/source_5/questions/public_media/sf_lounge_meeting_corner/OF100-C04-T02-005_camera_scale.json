@@ -1,12 +1,12 @@
 {
   "schema": "public-camera-scale/v1",
-  "title": "公开相机标定与米制深度",
-  "reference": "图1相机光心；相对位姿不包含目标世界坐标",
+  "title": "Public camera calibration and metric depth",
+  "reference": "Figure 1 camera optical center; relative pose does not include target world coordinates",
   "camera_convention": "column vectors; x right, y down, z forward; metres",
   "pixel_convention": "u right, v down; upper-left pixel boundary (0,0); use recorded pixel-center offset and K",
   "frames": [
     {
-      "image_label": "图1",
+      "image_label": "Figure 1",
       "image_size": {
         "width": 960,
         "height": 720
@@ -79,7 +79,7 @@
       }
     },
     {
-      "image_label": "图2",
+      "image_label": "Figure 2",
       "image_size": {
         "width": 960,
         "height": 720
@@ -152,7 +152,7 @@
       }
     },
     {
-      "image_label": "图3",
+      "image_label": "Figure 3",
       "image_size": {
         "width": 960,
         "height": 720
@@ -225,7 +225,7 @@
       }
     },
     {
-      "image_label": "图4",
+      "image_label": "Figure 4",
       "image_size": {
         "width": 960,
         "height": 720
@@ -298,7 +298,7 @@
       }
     },
     {
-      "image_label": "图5",
+      "image_label": "Figure 5",
       "image_size": {
         "width": 960,
         "height": 720
@@ -371,7 +371,7 @@
       }
     },
     {
-      "image_label": "图6",
+      "image_label": "Figure 6",
       "image_size": {
         "width": 960,
         "height": 720
@@ -444,7 +444,7 @@
       }
     },
     {
-      "image_label": "图7",
+      "image_label": "Figure 7",
       "image_size": {
         "width": 960,
         "height": 720
@@ -517,7 +517,7 @@
       }
     },
     {
-      "image_label": "图8",
+      "image_label": "Figure 8",
       "image_size": {
         "width": 960,
         "height": 720

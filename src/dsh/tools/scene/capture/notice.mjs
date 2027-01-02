@@ -1,10 +1,10 @@
 import {repairEvidence} from './repair_evidence.mjs';
 
 /** Bounded notifications; complete diagnostics remain in the evidence service. */
-/** 收集采集错误和任务诊断，形成去重的可读状态通知。 */
+/** Collect collection errors and task diagnostics to form deduplicated, readable status notifications. */
 export function captureNotice(observation = {}, error) {
   const issues = new Set();
-  /** 仅沿已知诊断字段递归收集非空问题文本，避免夹带整个内部对象。 */
+  /** Recursively collect non-empty issue texts only along known diagnostic fields, avoiding inclusion of entire internal objects. */
   function collect(value) {
     if (!value || typeof value !== 'object') return;
     for (const [key, child] of Object.entries(value)) {
@@ -44,7 +44,7 @@ export function captureNotice(observation = {}, error) {
   };
 }
 
-/** 恢复动作只能引用当前回执内的原始工作项。 */
+/** Recovery actions may only reference original work items within the current receipt. */
 function captureRunMatches(run, task) {
   return typeof task === 'string' && task.split('.')[0] === run && /^sf_[\w-]+\.scene\d+$/.test(task);
 }

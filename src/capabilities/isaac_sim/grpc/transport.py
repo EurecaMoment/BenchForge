@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -14,7 +15,9 @@ import grpc
 from google.protobuf.json_format import ParseDict
 
 from capabilities.isaac_sim.grpc import native_pb2 as pb, simulation_pb2 as rpc
-from capabilities.isaac_sim.grpc.unified_transport import SimulationClient, TRANSIENT, document, download_manifest_files
+from capabilities.isaac_sim.grpc.unified_transport import (
+    ObservationWindowExpired, SimulationClient, TRANSIENT, document, download_manifest_files,
+)
 from service_access.request_context import RunCancelled
 from storage.files import write_json
 from storage.file_lock import file_lock, LockBusyError
@@ -61,7 +64,7 @@ def native_job(envelope, job_id):
 
 
 class RemoteJobFailed(RuntimeError):
-    # 保留远程任务完整回执，并将失败状态、错误码和原因写入异常。
+    # Preserve complete receipts for remote tasks, writing failure status, error codes, and reasons into exceptions.
     def __init__(self, job):
         self.job = document(job)
         super().__init__(f"Isaac Sim job {job.job_id} {pb.JobState.Name(job.state)}: "
@@ -71,10 +74,14 @@ class RemoteJobFailed(RuntimeError):
 class A100Client(SimulationClient):
     """Retained-session operations share the snapshot client's endpoint and credentials."""
 
-    def submit(self, payload, request_id, *, feature=False):
+    def submit(self, payload, request_id, *, feature=False, placement=None):
         message = rpc.SubmitJobRequest(request_id=request_id)
         ParseDict(payload, message.native_feature if feature else message.native_task)
-        handle = self.call('SubmitJob', message)
+        if placement is None:
+            handle = self.call('SubmitJob', message)
+        else:
+            handle = self.stub.SubmitJob(message, timeout=self.timeout,
+                                        metadata=(*self.metadata, ('x-benchforge-scene-placement', placement)))
         if not handle.id:
             raise ValueError('Isaac Sim returned an empty job handle')
         job = self.get(handle.id)
@@ -107,7 +114,7 @@ class A100Client(SimulationClient):
     def cancel(self, job_id):
         return native_job(super().cancel(job_id), job_id)
 
-    # 轮询任务直至终态、超时或停止，区分显式取消和仅停止本地观察。
+    # Poll tasks until terminal state, timeout, or stop, distinguishing explicit cancellation from local observation stop.
     def wait(self, job, *, stop=None, on_status=lambda job: None, timeout=None):
         deadline = time.monotonic() + (self.job_timeout if timeout is None else timeout)
         while True:
@@ -129,7 +136,7 @@ class A100Client(SimulationClient):
                 raise RunCancelled(f'Isaac Sim observation detached from {job.job_id}; receipt retained')
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError(f'Isaac Sim job {job.job_id} still exists; resume the retained receipt')
+                raise ObservationWindowExpired(f'Isaac Sim job {job.job_id} still exists; resume the retained receipt')
             stream = self.stub.WatchJob(rpc.GetJobRequest(job_id=job.job_id,
                                         after_revision=job.revision),
                                         timeout=min(3, remaining), metadata=self.metadata)
@@ -150,7 +157,7 @@ class A100Client(SimulationClient):
             finally:
                 stream.cancel()
 
-    # 计算文件摘要并分块上传，返回服务登记的不可变资产句柄。
+    # Compute file digests and upload in chunks, returning an immutable asset handle registered by the service.
     def upload(self, path, *, asset_id='', relative_path=None, stop=None, deadline=None, sha256=None):
         path = Path(path)
         digest = sha256
@@ -181,9 +188,42 @@ class A100Client(SimulationClient):
             raise ValueError('Isaac Sim asset upload receipt does not match source bytes')
         return document(result)
 
+    def _shared_download(self, job, item, target, partial, expected, stop):
+        if (target.exists() or not expected or item.size_bytes < 16 * 1024 * 1024
+                or not re.fullmatch('[a-f0-9]{32}', job.job_id)
+                or Path(item.name).name != item.name):
+            return False
+        for root in self.shared_download_roots:
+            source = root / job.job_id / item.name
+            if source.resolve() != source or not source.is_file():
+                continue
+            try:
+                stream = source.open('rb')
+            except FileNotFoundError:
+                continue
+            with stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size != item.size_bytes:
+                    continue
+                digest = hashlib.sha256()
+                with partial.open('wb') as out:
+                    while block := stream.read(4 * 1024 * 1024):
+                        if stop is not None and stop.is_set():
+                            raise RunCancelled('Isaac Sim shared download paused')
+                        digest.update(block)
+                        out.write(block)
+                    out.flush()
+                    os.fsync(out.fileno())
+                if digest.hexdigest() != expected:
+                    partial.unlink()
+                    continue
+                partial.replace(target)
+                return True
+        return False
+
     def _download_file(self, job, item, target, partial, stop):
         """Reconnect read-only streams at their committed local offset."""
-        deadline = None
+        deadline = time.monotonic() + self.job_timeout
         delay = .25
         while not target.exists():
             if stop is not None and stop.is_set():
@@ -194,7 +234,11 @@ class A100Client(SimulationClient):
             request = rpc.DownloadArtifactRequest(
                 job_id=job.job_id, artifact_id=item.artifact_id, offset=offset,
                 chunk_bytes=min(self.chunk_bytes, 1024 * 1024))
-            stream = self.call('DownloadArtifact', request)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Isaac Sim artifact download deadline expired; partial bytes retained')
+            stream_budget = max(self.timeout, 30. + (item.size_bytes - offset) / (256 * 1024))
+            stream = self.call('DownloadArtifact', request, timeout=min(remaining, stream_budget))
             try:
                 with partial.open('ab') as output:
                     for block in stream:
@@ -211,8 +255,6 @@ class A100Client(SimulationClient):
             except grpc.RpcError as error:
                 if error.code() not in TRANSIENT:
                     raise
-                if deadline is None:
-                    deadline = time.monotonic() + self.timeout
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise
@@ -221,27 +263,48 @@ class A100Client(SimulationClient):
             finally:
                 stream.cancel()
 
-    # 校验不可变产物清单，逐项验证身份、流偏移和摘要并保存下载回执。
+    # Validate immutable artifact manifests, verifying identity, stream offsets, and digests item-by-item, and save download receipts.
     def _download(self, job, directory, *, stop=None):
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         manifest = document(job)
         manifest_path = directory / 'job.json'
         if manifest_path.exists():
-            import json
             previous = json.loads(manifest_path.read_text())
             if (previous.get('job_id'), previous.get('artifacts')) != (job.job_id, manifest['artifacts']):
                 raise ValueError('Immutable Isaac Sim artifact manifest changed')
         write_json(manifest_path, manifest)
+        expected = self.artifact_checksums(job, required=False) if self.shared_download_roots else {}
+        receipt_path = directory / 'files.json'
+        prior_files = {}
+        if receipt_path.is_file():
+            receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+            if receipt.get('job_id') == job.job_id:
+                prior_files = {row['artifact_id']: row for row in receipt['files']}
         def fetch(item, name, target, partial_path):
             target.parent.mkdir(parents=True, exist_ok=True)
-            self._download_file(job, item, target, partial_path, stop)
+            cached = target.is_file()
+            started = time.monotonic()
+            shared = self._shared_download(job, item, target, partial_path, expected.get(item.artifact_id), stop)
+            if not shared:
+                self._download_file(job, item, target, partial_path, stop)
             if target.stat().st_size != item.size_bytes:
                 raise ValueError('Downloaded Isaac Sim artifact size changed')
-            with target.open('rb') as stream:
-                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-            return {'artifact_id': item.artifact_id, 'name': name, 'source_path': str(target),
+            if shared:
+                digest = expected[item.artifact_id]
+            else:
+                with target.open('rb') as stream:
+                    digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+                if expected.get(item.artifact_id, digest) != digest:
+                    target.unlink()
+                    raise ValueError('Downloaded Isaac artifact disagrees with its transport manifest')
+            record = {'artifact_id': item.artifact_id, 'name': name, 'source_path': str(target),
                     'size_bytes': item.size_bytes, 'sha256': digest, 'media_type': item.media_type}
+            previous_file = prior_files.get(item.artifact_id, {})
+            if cached and all(previous_file.get(key) == value for key, value in record.items()):
+                return previous_file
+            return {**record, 'transport': 'shared' if shared else 'grpc_or_cached',
+                    'seconds': time.monotonic() - started}
         files = download_manifest_files(directory, ((item, item.name) for item in job.artifacts), fetch)
         write_json(directory / 'files.json', {'job_id': job.job_id, 'files': files})
         return files

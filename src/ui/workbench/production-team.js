@@ -1,4 +1,4 @@
-/** 通过原生团队接口启用当前对话协作；已有设置不重复写入，不改变全局默认。 */
+/** Enable current conversation collaboration via native team interfaces; existing settings are not rewritten, and global defaults remain unchanged. */
 export async function enableProductionTeam(ctx, sessionId, failureMessage) {
   const team = ctx.sessions.binding(sessionId).session.projections.faceOf('agentTeam').getSnapshot();
   if (team?.enabled) return;

@@ -6,18 +6,18 @@
     {
       "id": "UAV_007453_img_2646_UAV_C08_marked_object_choice_marked_category_choice_05",
       "capability_id": "UAV_C08",
-      "capability": "类别约束下的对象选择与匹配",
+      "capability": "Category matching for a marked object",
       "capability_en": "Category matching for a marked object",
       "question_type": "marked_object_choice",
       "question_type_en": "Marked-object classification",
       "difficulty": "simple",
-      "question_original": "请判断标注物体 A 是什么类别。",
+      "question_original": "Select the category of labeled object A from the options.",
       "question_en": "Select the category of labeled object A from the options.",
       "choices_original": [
-        "A. wind turbine",
-        "B. building",
-        "C. track",
-        "D. barrier"
+        "A. Wind turbine",
+        "B. Building",
+        "C. Track",
+        "D. Barrier"
       ],
       "choices_en": [
         "A. Wind turbine",
@@ -26,7 +26,7 @@
         "D. Barrier"
       ],
       "answer_raw": "C",
-      "answer_display_original": "C. track",
+      "answer_display_original": "C. Track",
       "answer_display_en": "C. Track",
       "images": [
         {
@@ -54,18 +54,18 @@
     {
       "id": "UAV_005797_img_2718_UAV_C08_marked_object_choice_marked_category_choice_07",
       "capability_id": "UAV_C08",
-      "capability": "类别约束下的对象选择与匹配",
+      "capability": "Category matching for a marked object",
       "capability_en": "Category matching for a marked object",
       "question_type": "marked_object_choice",
       "question_type_en": "Marked-object classification",
       "difficulty": "simple",
-      "question_original": "从候选类别中选出标注物体 A 的类别。",
+      "question_original": "Choose the category of labeled object A.",
       "question_en": "Choose the category of labeled object A.",
       "choices_original": [
-        "A. lane",
-        "B. car",
-        "C. motorcycle",
-        "D. person"
+        "A. Lane",
+        "B. Car",
+        "C. Motorcycle",
+        "D. Person"
       ],
       "choices_en": [
         "A. Lane",
@@ -74,7 +74,7 @@
         "D. Person"
       ],
       "answer_raw": "B",
-      "answer_display_original": "B. car",
+      "answer_display_original": "B. Car",
       "answer_display_en": "B. Car",
       "images": [
         {
@@ -102,23 +102,23 @@
     {
       "id": "UAV_002782_img_1412_UAV_C03_grounding_choice_object_grid_region_01",
       "capability_id": "UAV_C03",
-      "capability": "图像平面位置与区域定位",
+      "capability": "Image-plane localization",
       "capability_en": "Image-plane localization",
       "question_type": "grounding_choice",
       "question_type_en": "Spatial grounding",
       "difficulty": "simple",
-      "question_original": "从九宫格选项中选出标注物体 A 的位置。",
+      "question_original": "Which grid cell contains marked object A?",
       "question_en": "Which grid cell contains marked object A?",
       "choices_original": [
-        "A. 左上",
-        "B. 上中",
-        "C. 右上",
-        "D. 左中",
-        "E. 中心",
-        "F. 右中",
-        "G. 左下",
-        "H. 下中",
-        "I. 右下"
+        "A. Top-left",
+        "B. Top-center",
+        "C. Top-right",
+        "D. Middle-left",
+        "E. Center",
+        "F. Middle-right",
+        "G. Bottom-left",
+        "H. Bottom-center",
+        "I. Bottom-right"
       ],
       "choices_en": [
         "A. Top-left",
@@ -132,7 +132,7 @@
         "I. Bottom-right"
       ],
       "answer_raw": "E",
-      "answer_display_original": "E. 中心",
+      "answer_display_original": "E. Center",
       "answer_display_en": "E. Center",
       "images": [
         {
@@ -160,18 +160,18 @@
     {
       "id": "UAV_000005_img_3206_UAV_C04_single_choice_largest_area_06",
       "capability_id": "UAV_C04",
-      "capability": "可见面积与显著尺度",
+      "capability": "Visible area and apparent scale",
       "capability_en": "Visible area and apparent scale",
       "question_type": "single_choice",
       "question_type_en": "Largest visible area",
       "difficulty": "medium",
-      "question_original": "哪个标注框对应的实例可见区域最多？",
+      "question_original": "Which labeled instance occupies the largest visible area?",
       "question_en": "Which labeled instance occupies the largest visible area?",
       "choices_original": [
-        "A. 标注物体 A",
-        "B. 标注物体 B",
-        "C. 标注物体 C",
-        "D. 标注物体 D"
+        "A. Marked object A",
+        "B. Marked object B",
+        "C. Marked object C",
+        "D. Marked object D"
       ],
       "choices_en": [
         "A. Marked object A",
@@ -180,7 +180,7 @@
         "D. Marked object D"
       ],
       "answer_raw": "C",
-      "answer_display_original": "C. 标注物体 C",
+      "answer_display_original": "C. Marked object C",
       "answer_display_en": "C. Marked object C",
       "images": [
         {
@@ -208,18 +208,18 @@
     {
       "id": "UAV_007691_img_5216_UAV_C07_matching_boundary_side_matching_04",
       "capability_id": "UAV_C07",
-      "capability": "框几何形状与图像边界关系",
+      "capability": "Bounding-box geometry and image-boundary relations",
       "capability_en": "Bounding-box geometry and image-boundary relations",
       "question_type": "matching",
       "question_type_en": "Nearest image edge matching",
       "difficulty": "hard",
-      "question_original": "按标注框到图像边界的距离完成匹配。",
+      "question_original": "Match each labeled object to its nearest image edge.",
       "question_en": "Match each labeled object to its nearest image edge.",
       "choices_original": [
-        "A. 左边缘",
-        "B. 右边缘",
-        "C. 上边缘",
-        "D. 下边缘"
+        "A. Left edge",
+        "B. Right edge",
+        "C. Top edge",
+        "D. Bottom edge"
       ],
       "choices_en": [
         "A. Left edge",
@@ -228,7 +228,7 @@
         "D. Bottom edge"
       ],
       "answer_raw": "{\"A\":\"B\",\"B\":\"D\",\"C\":\"C\"}",
-      "answer_display_original": "A → 右边缘；B → 下边缘；C → 上边缘",
+      "answer_display_original": "A → right edge; B → bottom edge; C → top edge",
       "answer_display_en": "A → right edge; B → bottom edge; C → top edge",
       "images": [
         {
@@ -256,19 +256,19 @@
     {
       "id": "UAV_000313_img_5188_UAV_C01_multi_choice_category_visible_multi_05",
       "capability_id": "UAV_C01",
-      "capability": "可见类别识别",
+      "capability": "Visible object-category recognition",
       "capability_en": "Visible object-category recognition",
       "question_type": "multi_choice",
       "question_type_en": "Visible-category selection",
       "difficulty": "medium",
-      "question_original": "从候选项中选择当前图像中可见的物体类别，可多选。",
+      "question_original": "Which object categories are visible in this aerial image? Select all that apply.",
       "question_en": "Which object categories are visible in this aerial image? Select all that apply.",
       "choices_original": [
-        "A. door",
-        "B. roof",
-        "C. boat",
-        "D. bridge",
-        "E. trees"
+        "A. Door",
+        "B. Roof",
+        "C. Boat",
+        "D. Bridge",
+        "E. Trees"
       ],
       "choices_en": [
         "A. Door",
@@ -278,7 +278,7 @@
         "E. Trees"
       ],
       "answer_raw": "[\"B\",\"C\",\"E\"]",
-      "answer_display_original": "B. roof；C. boat；E. trees",
+      "answer_display_original": "B. Roof; C. Boat; E. Trees",
       "answer_display_en": "B. Roof; C. Boat; E. Trees",
       "images": [
         {

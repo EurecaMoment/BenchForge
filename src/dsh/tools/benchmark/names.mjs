@@ -1,13 +1,13 @@
 import names from '../../../capabilities/benchmark_design/resources/tool-names.json' with {type: 'json'};
 
 const bareNames = new RegExp('\\b(' + Object.keys(names).join('|') + ')\\b', 'g');
-/** 为未限定的业务工具名补上 BenchForge 前缀。 */
+/** Prefix unqualified business tool names with the BenchForge prefix. */
 export const toolName = key => names[key] || `benchforge_${key}`;
-/** 将说明文本中的已知业务工具名替换为宿主注册的完整名称。 */
+/** Replace known business tool names in description text with the full names registered by the host. */
 export const qualifyToolNames = text => text.replace(bareNames, key => names[key]);
 
 /** Qualify schema prose only; names, enums, defaults and request data are opaque. */
-/** 逐项处理工具参数说明，使嵌入的业务工具引用使用完整注册名称。 */
+/** Process tool parameter descriptions item by item, ensuring embedded business tool references use fully registered names. */
 export function qualifyDescriptions(schema) {
   if (Array.isArray(schema)) return schema.map(qualifyDescriptions);
   if (!schema || typeof schema !== 'object') return schema;

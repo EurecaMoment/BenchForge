@@ -1,4 +1,11 @@
 import fs from 'node:fs/promises';
+import {retainMenu, retainedMenu} from '../tools/invocation/stage_tools.mjs';
+import {registerSegmentTool} from '../context/segments.mjs';
+import {registerHistoryTool} from '../context/history_results.mjs';
+import {projectRoleTools} from '../presets/subagent_policy.mjs';
+import {refreshResidentInvocation} from '../tools/invocation/executor.mjs';
+import {jobCorrection} from '../tools/invocation/tool_schemas.mjs';
+import {handoffCorrection} from '../tools/invocation/handoff.mjs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
@@ -12,8 +19,9 @@ import {publishResources} from './resources.mjs';
 import {lookupWorkspaceRoots, retireSessionRegistrations} from './workspace_registry.mjs';
 
 export const name = 'benchforge-access';
-export const inject = ['storageDomain', 'workspaceRegistry', 'sandboxPolicy'];
+export const inject = ['storageDomain', 'workspaceRegistry', 'sandboxPolicy', 'tools'];
 export const Config = Schema.object({
+  revision: Schema.string().default('live-production-v1'),
   workspaceRoot: Schema.string().required(), resourceRoot: Schema.string().required(),
   ownerId: Schema.string().default('host-owner'), readOnlyRoots: Schema.array(Schema.string()).default([]),
   skillsSource: Schema.string(), supportSource: Schema.string(),
@@ -23,15 +31,20 @@ const bindings = defineDomain({name: 'benchforge_access', version: 1, tables: {
   workspaces: domainTable(z.object({hostId: z.string(), ownerId: z.string(), sessionId: z.string(),
     workspaceId: z.string(), rootPath: z.string(), registeredProject: z.literal(true).optional(),
     parentSessionId: z.string().optional(), artifactRootId: z.string().optional(),
+    sceneAssignment: z.object({parent_session_id:z.string(),plan_path:z.string(),design_id:z.string(),
+      workspace_id:z.string().optional(),plan_family:z.string().optional(),revision:z.number().int().positive().optional(),
+      prior_plan_paths:z.array(z.string()).optional()}).optional(),
     state: z.enum(['reserved', 'active']), policyEpoch: z.number().int().positive(),
-    rootGeneration: z.number().int().positive(), createdAt: z.number(),
+    rootGeneration: z.number().int().positive(), grantEpoch: z.number().int().nonnegative().optional(), createdAt: z.number(),
     migrationFrom: z.object({sessionId: z.string(), revision: z.string(), copiedAt: z.number()}).optional(),
-    grants: z.array(z.object({path: z.string(), source: z.string(), kind: z.literal('input'), parentSessionId: z.string()})),
+    handoffs: z.record(z.string(), z.object({signature:z.string(),directory:z.string(),revision:z.number().int().positive(),
+      files:z.array(z.string()),versions:z.record(z.string(),z.object({size:z.number(),mtimeMs:z.number(),ctimeMs:z.number(),ino:z.number()}))})).optional(),
+    grants: z.array(z.object({path: z.string(), source: z.string(), kind: z.literal('input'), parentSessionId: z.string(), revision: z.number().int().positive().optional()})),
   })),
 }});
 
 /** A Host service, deliberately not a Remote or a model tool. */
-/** 装配受管工作区、只读资源和会话授权服务，并把访问策略的注册与释放绑定到宿主及会话生命周期。 */
+/** Assemble managed workspaces, read-only resources, and session authorization services, binding access policy registration and release to the host and session lifecycle. */
 export async function apply(ctx, config) {
   if (typeof ctx.sandboxPolicy.registerReadAccess !== 'function')
     throw new AccessError('BenchForge requires the native read-access policy extension', 'BENCHFORGE_ACCESS_UNAVAILABLE');
@@ -54,7 +67,7 @@ export async function apply(ctx, config) {
   const publishedRoots = [skillsRoot];
   try { publishedRoots.push(await publishResources(supportSource, store.resourceRoot, 'task-support', /\.(?:md|py|json)$/i)); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const roots = [...await systemReadRoots(), ...await Promise.all(config.readOnlyRoots.map(/** 解析显式只读根目录，拒绝盘符根目录、受管目录重叠及不符合来源标记的路径。 */ async value => {
+  const roots = [...await systemReadRoots(), ...await Promise.all(config.readOnlyRoots.map(/** Parse explicit read-only roots, rejecting drive roots, overlapping managed directories, and paths not matching source markers. */ async value => {
     if (!path.isAbsolute(value)) throw new AccessError('Read-only resource roots must be absolute');
     const actual = await fs.realpath(value);
     if (actual === path.parse(actual).root || within(actual, store.workspaceRoot) || within(actual, store.resourceRoot))
@@ -70,31 +83,115 @@ export async function apply(ctx, config) {
     return actual;
   }))];
   const active = new WeakMap();
-  /** 根据预设身份或已有绑定判断会话是否受 BenchForge 工作区管理。 */
+  const resident = new Set();
+  for (const agent of ctx.get('agents')?.list() || []) {
+    if (agent.session?.header?.agentPreset !== 'benchforge') continue;
+    retainMenu(agent);
+    resident.add(agent.id);
+  }
+  /** Determine if the session is managed by the BenchForge workspace based on preset identity or existing bindings. */
   const managed = session => session?.header.agentPreset === 'benchforge' ||
     Boolean(session?.header.id && domain.table('workspaces').get(session.header.id));
-  /** 同时检查已绑定会话和正在组合的预设，识别需要受管授权的 Agent。 */
+  /** Inspect both bound sessions and presets under composition to identify agents requiring managed authorization. */
   const managedAgent = agent => managed(agent?.session) ||
     agent?.ctx?.get?.('agentPresets')?.composedPreset(agent.ctx) === 'benchforge';
+  // A preset change on a blank DSH session skips agent/create. Its original
+  // cwd is immutable. Adopt only the project that already lists this session.
+  function blankMemberProject(session, preset) {
+    const {header} = session;
+    if (header.parentSession || preset !== 'benchforge') return;
+    const project = ctx.workspaceRegistry.list().find(entry =>
+      entry.path === header.cwd && entry.sessionIds?.includes(header.id));
+    if (!project) return;
+    const boundary = ctx.get('agents').turnBoundaryOf(session);
+    if (boundary.lastTurn !== 0 || boundary.openTurnStartSeq !== null) return;
+    return project;
+  }
+  async function bindBlankProject(agent) {
+    if (domain.table('workspaces').get(agent.id) || !managedAgent(agent)) return;
+    const project = blankMemberProject(agent.session, 'benchforge');
+    if (project) await store.reserve(agent.id, undefined, project);
+  }
+  const tools = ctx.get('tools');
+  const ownsSession = agent => agent?.session?.header?.agentPreset === 'benchforge' && active.has(agent.session);
+  const historyAvailable = tools && registerHistoryTool(tools, ownsSession);
+  const segmentAvailable = tools && registerSegmentTool(tools, agent => ownsSession(agent) && !retainedMenu(agent));
+  const roleMasks = new WeakMap();
+  function refreshRole(agent) {
+    if (!active.has(agent.session) || agent.session.header.agentPreset !== 'benchforge') return;
+    if (resident.has(agent.session.header.parentSession)) retainMenu(agent);
+    refreshResidentInvocation(agent, ctx);
+    const preset = ctx.get('agentPresets')?.definitions?.get('benchforge');
+    const policy = preset?.config?.plugins?.find(row => row.id === 'benchforge-subagent-policy');
+    roleMasks.get(agent)?.();
+    const release = projectRoleTools(agent, store, policy?.config?.parentTools || []);
+    if (release) roleMasks.set(agent, release);
+    else roleMasks.delete(agent);
+  }
+  function refreshActiveRoles() {
+    for (const agent of ctx.get('agents')?.list() || []) refreshRole(agent);
+  }
+  ctx.on('ready', refreshActiveRoles);
+  ctx.effect(() => () => {
+    for (const agent of ctx.get('agents')?.list() || []) roleMasks.get(agent)?.();
+  }, 'benchforge-role-tools');
   const service = {
-    /** 按可信会话绑定查询工作台与采集可用的文件根目录。 */
+    projectsRoleTools: true,
+    refreshActiveRoles,
+    historyAvailable, segmentAvailable,
+    revision: config.revision || 'live-production-v1',
+    /** Bind workbench and collection file root directories to the trusted session for querying. */
     rootsFor: (sessionIds, configuredPaths) => lookupWorkspaceRoots(store, ctx.workspaceRegistry, sessionIds, configuredPaths),
-    /** 按会话标识读取受管工作区绑定。 */
-    get: id => store.get(id), /** 从已激活的会话工作区构造可信访问作用域。 */ scope: session => store.scope(session),
-    /** 用 DSH 的原生会话头核对预留绑定，供第一次发送前的工作台查询使用。 */
+    /** Reads managed workspace bindings by session identifier. */
+    inheritSceneSelection: (...args) => store.inheritSceneSelection(...args),
+    get: id => store.get(id), /** Construct a trusted access scope from the active session workspace. */ scope: session => store.scope(session),
+    /** Use DSH native session headers to verify reservation bindings for workbench queries before the first send. */
     scopeForHeader: async header => {
+      const agent = ctx.get('agents')?.get?.(header.id);
+      if (agent && managedAgent(agent) && !active.has(agent.session)) await activate(agent);
+      if (!agent && !domain.table('workspaces').get(header.id)) {
+        // A workbench tab can read a persisted session before its agent is resumed.
+        const query = ctx.get('sessionQuery'), presets = ctx.get('agentPresets');
+        if (query && presets) {
+          const project = await query.inspectSession(header.id, session =>
+            blankMemberProject(session, presets.presetForSession(session)));
+          if (project) await store.reserve(header.id, undefined, project);
+        }
+      }
       await store.activate(header);
       return store.scope({header});
     },
-    /** 为会话预留工作区，并记录可选的父会话归属。 */
+    /** Reserve workspace for session and record optional parent session attribution. */
+    storedHeader(id) {
+      const row = store.get(id);
+      return {id: row.sessionId, cwd: row.rootPath, parentSession: row.parentSessionId};
+    },
     reserve: (id, parentId) => store.reserve(id, parentId),
-    /** 把父工作区中的已授权输入制作成供子会话读取的不可变快照。 */
-    snapshotInput: (id, parentId, source) => store.snapshotInput(id, parentId, source),
-    /** 把子会话准备好的文件导出到父会话指定的草稿目录。 */
-    exportPreparation: (id, parentId, destination) => store.exportPreparation(id, parentId, destination), skillsRoot,
+    assignScene: (id, parentId, plan, design) => store.assignScene(id, parentId, plan, design),
+    sceneOwner: (parentId, family, design) => store.sceneOwner(parentId, family, design),
+    /** Establish managed project bindings for template sessions imported by the host and already registered. */
+    bindImportedProject: async header => {
+      if (header.parentSession || header.agentPreset !== 'benchforge') throw new AccessError('Imported project requires a root BenchForge session');
+      const root = await fs.realpath(header.cwd);
+      const project = ctx.workspaceRegistry.list().find(entry =>
+        entry.path === root && entry.sessionIds?.includes(header.id));
+      if (!project) return;
+      await store.reserve(header.id, undefined, project);
+      await store.activate(header);
+    },
+    /** Create immutable snapshots of authorized inputs from the parent workspace for sub-session reading. */
+    snapshotInput: async (id, parentId, source, options) => {
+      const snapshot = await store.snapshotInput(id, parentId, source, options);
+      const agent = options?.append && ctx.get('agents')?.get(id);
+      if (agent) await activate(agent);
+      return snapshot;
+    },
+    /** Export files prepared by the child session to the draft directory specified by the parent session. */
+    exportPreparation: (id, parentId, destination, assignedDirectory, signal) =>
+      store.exportPreparation(id, parentId, destination, assignedDirectory, signal), skillsRoot,
     // Host administration only: callers must obtain the file manifest from
     // authorized database records or an explicit owner review, never tool args.
-    /** 核验已停止的源会话及其版本，再为显式选择的文件准备新会话迁移。 */
+    /** Verify stopped source sessions and their versions, then prepare new session migrations for explicitly selected files. */
     prepareMigration: async ({sourceSessionId, newSessionId, sourceRevision, files}, signal) => {
       if (ctx.get('agents')?.get(sourceSessionId)?.status === 'running')
         throw new AccessError('Stop the source conversation before migrating its files');
@@ -108,7 +205,7 @@ export async function apply(ctx, config) {
           throw new AccessError('Source conversation identity or revision changed');
         if (sourceSessionId === newSessionId) throw new AccessError('Migration must create a new conversation');
         await store.reserve(newSessionId);
-        /** 迁移提交前重新核对源会话的目录、版本和运行状态，拒绝预览后发生的变化。 */
+        /** Re-verify source session directories, versions, and runtime status before migration submission; reject changes occurring after preview. */
         const verifySource = async () => {
           const current = await query.observeSession(sourceSessionId, {signal, projectionMode: 'none'});
           try {
@@ -123,31 +220,58 @@ export async function apply(ctx, config) {
     },
   };
   ctx.provide('benchforgeAccess', service);
-  ctx.on('agent/create', /** 创建受管会话前预留独立工作区，并核对父会话与传入目录的绑定。 */ async (request, next) => {
+  ctx.on('agent/create', /** Reserve an isolated workspace before creating a managed session, and verify bindings between the parent session and incoming directories. */ async (request, next) => {
     const options = request.options;
     const parentId = options.meta?.parentSession;
     const parentBound = parentId && domain.table('workspaces').get(parentId);
     if (options.meta?.agentPreset !== 'benchforge' && !parentBound) return next();
-    // 原生控制器已把选中的工作区解析为真实目录；只复用注册表内匹配的顶层项目。
+    // The native controller resolves the selected workspace to a real directory; reuse only top-level projects matching the registry.
     const project = !parentId && ctx.workspaceRegistry.list().find(entry => entry.path === options.meta?.cwd);
     const row = await store.reserve(options.sessionId, parentId, project || undefined);
     request.options = {...options, meta: {...options.meta, agentPreset: options.meta?.agentPreset || 'benchforge', cwd: row.rootPath}};
     return next();
   });
-  /** 校验会话工作区绑定并安装新一代只读访问策略；随 Agent 释放授权。 */
+  /** Validate session workspace bindings and install next-generation read-only access policies; release authorization with the Agent. */
   async function activate(agent) {
     if (!managedAgent(agent)) return;
+    await bindBlankProject(agent);
     const row = await store.activate(agent.session.header);
     const current = ctx.sandboxPolicy.resolve({session: agent.session}).readAccess;
+    if (active.get(agent.session) === (row.grantEpoch || 0) && current?.roots.includes(row.rootPath)) return;
     const executionGeneration = Math.max(row.policyEpoch, current ? current.epoch + 1 : 1);
     const dispose = ctx.sandboxPolicy.registerReadAccess(agent.session, {
       roots: [row.rootPath, ...roots, ...publishedRoots, ...row.grants.map(grant => grant.path)],
-      policyId: row.workspaceId, epoch: executionGeneration,
+      // A quarantined live session retains its policy identity across reauthorization.
+      policyId: current?.policyId === 'migration-required:' + agent.id ? current.policyId : row.workspaceId,
+      epoch: executionGeneration,
     });
-    active.set(agent.session, row.policyEpoch);
+    active.set(agent.session, row.grantEpoch || 0);
+    refreshRole(agent);
     agent.ctx.effect(() => () => { active.delete(agent.session); dispose(); }, name);
   }
-  ctx.on('agent/created', /** Agent 完成创建后激活其工作区及只读访问策略。 */ async ({agent}) => activate(agent));
+  ctx.on('agent/created', async ({agent}) => {
+    // Native spawn sets cwd before it joins the parent's preset. A previously
+    // activated workspace can now see additional inherited tools.
+    const early = active.has(agent.session);
+    await activate(agent);
+    if (early) refreshRole(agent);
+  });
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    if (!['subagent', 'subagent_fork', 'benchforge_prepare', 'benchforge_isaac_sim'].includes(exec.name) ||
+        !exec.agent || !managedAgent(exec.agent) || !active.has(exec.agent.session)) return next();
+    if (exec.name === 'benchforge_isaac_sim') {
+      const reason = jobCorrection(exec.arguments);
+      return reason ? {kind:'deny', reason, info:{name:'BenchForgeInputError', code:'JOB_ID_REQUIRED'}} : next();
+    }
+    const reason = await handoffCorrection(exec);
+    if (!reason) return next();
+    return {kind: 'deny', reason, info: {name: 'BenchForgeInputError', code: 'INPUT_SNAPSHOT_REQUIRED'}};
+  });
+  ctx.on('agent-preset/selected', async (id, preset) => {
+    if (preset !== 'benchforge') return;
+    const agent = ctx.get('agents')?.get(id);
+    if (agent) await bindBlankProject(agent);
+  });
   for (const agent of ctx.get('agents')?.list() || []) {
     // Existing unbound conversations remain readable in the UI; tools reject
     // their scope until an explicit migration has established a trusted root.
@@ -160,17 +284,20 @@ export async function apply(ctx, config) {
       ctx.logger(name).warn('Conversation %s requires workspace migration', agent.id);
     }
   }
-  ctx.on('tools/execute', /** 工具执行前核对授权代际，并在可信异步作用域内调用官方执行链。 */ async (exec, next) => {
+  ctx.on('tools/execute', /** Verify the authorization generation before tool execution, and invoke the official execution chain within a trusted async scope. */ async (exec, next) => {
     const session = exec.agent?.session;
     if (managedAgent(exec.agent)) {
+      if (!active.has(session)) await activate(exec.agent);
       const row = store.get(session.header.id);
-      if (active.get(session) !== row.policyEpoch) throw new AccessError('Conversation access policy is not active');
+      if (active.get(session) !== (row.grantEpoch || 0)) await activate(exec.agent);
+      if (active.get(session) !== (row.grantEpoch || 0)) throw new AccessError('Conversation access policy is not active');
       return runWithAccessScope(store.scope(session), next);
     }
     return next();
   }, {prepend: true});
-  ctx.on('working-directory/access', /** 除已获完整访问权限的会话外，限制受管会话只能访问自己的绑定工作目录。 */ async (request, next) => {
+  ctx.on('working-directory/access', /** Restrict managed sessions to accessing only their bound working directory, except for sessions with full access permissions. */ async (request, next) => {
     if (!managedAgent(request.agent)) return next();
+    if (!active.has(request.agent.session)) await activate(request.agent);
     const row = store.get(request.agent.id);
     if (ctx.sandboxPolicy.resolve({session: request.agent.session}).mode === 'danger-full-access') return next();
     const current = ctx.get('workingDirectory')?.get(request.agent.session) || row.rootPath;

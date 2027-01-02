@@ -1,12 +1,16 @@
 """Capture artifact packaging, separate from candidate and item selection."""
 import json
+from storage.capture_arrays import capture_array_path
 from pathlib import Path
 import zipfile
 
 from service_access.request_context import check_cancelled
 
 
-# 解析采集目录内非空证据文件，拒绝绝对路径和目录越界。
+SCENE_COMPRESSION_LEVEL = 1
+
+
+# Parse non-empty evidence files within the collection directory, rejecting absolute paths and directory escapes.
 def capture_file(capture, relative):
     path = capture / relative
     if (
@@ -20,7 +24,6 @@ def capture_file(capture, relative):
     return path
 
 
-# 打包已录制场景与动作文件，并记录复现所需依赖。
 def package_capture(directory, release, evidence, *, stop=None):
     """Package recorded scene/action files and expose installed dependencies."""
     capture = directory / 'capture'
@@ -86,10 +89,14 @@ def package_capture(directory, release, evidence, *, stop=None):
         stem = Path(relative).with_suffix('')
         for suffix in ('.json', '_depth.npy', '_semantic.npy', '_instance.npy'):
             relative = stem.as_posix() + suffix
+            if suffix.endswith('.npy'):
+                relative = capture_array_path(capture / relative).relative_to(capture).as_posix()
             files[relative] = capture_file(capture, relative)
         for suffix in ('_normal_world.npy', '_range.npy', '_valid.npy'):
             relative = stem.as_posix() + suffix
-            if (capture / relative).is_file():
+            path = capture_array_path(capture / relative)
+            if path.is_file():
+                relative = path.relative_to(capture).as_posix()
                 files[relative] = capture_file(capture, relative)
 
     dependencies = {
@@ -107,10 +114,10 @@ def package_capture(directory, release, evidence, *, stop=None):
             'This package preserves captured files; it does not copy the installed asset library or rewrite USD references.',
         ],
     }
-    with zipfile.ZipFile(release / 'scene_bundle.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(release / 'scene_bundle.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=SCENE_COMPRESSION_LEVEL) as archive:
         for relative, path in files.items():
             check_cancelled(stop, 'capture packaging')
-            archive.write(path, relative)
+            archive.write(path, relative, compress_type=zipfile.ZIP_STORED if path.suffix == '.zst' else None)
         archive.writestr('dependencies.json', json.dumps(dependencies, ensure_ascii=False, indent=2))
         archive.writestr(
             'README.txt',

@@ -1,11 +1,14 @@
+import {historic} from './legacy_input.mjs';
+
+import {projectToolResult} from './result_projection.mjs';
+import {visible, parse, patch} from './projection_helpers.mjs';
 import {z} from 'zod';
+import {historicalReplacement, sameWorkspacePath} from './receipts.mjs';
+import {sourceReplays} from './recovery_input.mjs';
 import {canonicalToolName} from '../tools/invocation/identifiers.mjs';
-import {backgroundWaitRun, trackedSubmission} from '../tools/scene/capture/capture_watch.mjs';
-import {terminalCapture} from '../tools/scene/capture/continuation_state.mjs';
-import {isProductionRequest} from './request.mjs';
-import {ReviewSnapshot, currentReviewSnapshot, reviewChanges, reviewSnapshot} from './review_snapshot.mjs';
-import {budgetMatches, budgetRejection, captureProducers} from '../tools/scene/capture/budget.mjs';
-import {STAGES} from './stages.mjs';
+import {isProductionRequest, isNewProductionRequest, isAppendProductionRequest, productionRequestSettings} from './request.mjs';
+import {ReviewSnapshot, reviewChanges} from './review_snapshot.mjs';
+import {ProgressState,workProgress} from './work_progress.mjs';
 
 export const PRODUCTION_PROJECTION = 'benchforgeProduction';
 export const ProductionView = z.object({
@@ -13,45 +16,171 @@ export const ProductionView = z.object({
   startedAt:z.number(), lastTextAt:z.number(), lastTextSeq:z.number(), lastEventAt:z.number(),
   lastTool:z.string(), tools:z.number(), shells:z.number(), models:z.array(z.string()),
   workspace:z.string(), plan:z.string(), run:z.string(), state:z.string(), stage:z.string(),
+  sceneProgress:z.object({accepted:z.number().int().nonnegative(),total:z.number().int().nonnegative()}).optional(),
+  repairProgress:z.string().optional(), trajectoryProgress:z.number().optional(),
+  planCorrection:z.object({seq:z.number(),issue:z.string(),source:z.string().optional()}).optional(),
+  evidenceWork:z.object({
+    target_items:z.number().int().positive(), allow_new_scenes:z.boolean(),
+    selection_version:z.number().nullable().optional(),
+    tasks:z.array(z.record(z.string(),z.unknown())),
+    actions:z.array(z.object({tool:z.string(),operation:z.string(),arguments:z.record(z.string(),z.unknown())})),
+  }).optional(),
+  productionStartedAt:z.number().optional(),
+  awaitingFirstDecision:z.boolean().optional(),
+  releasedAt:z.number().optional(),
+  productionProgress:z.object({at:z.number(), counts:z.array(z.number())}).optional(),
+  decision:z.object({state_rev:z.number(),contract_rev:z.number().int().optional(),next_action:z.string().nullable(),due_at:z.string().nullable(),
+    certified_coverage:z.number().optional(),validated_coverage:z.number().optional(),packaged:z.number().optional(),
+    measurement_feasibility:z.record(z.string(),z.number()).optional(),retained_items:z.number().optional(),
+    certified:z.number(),authored:z.number(),delivered:z.number(),target:z.number(),
+    issues:z.record(z.string(),z.unknown()),quantity_status:z.string(),
+    release_status:z.enum(['pending','released']).optional(),remaining:z.record(z.string(),z.number()).optional(),
+    recovery_tasks:z.array(z.object({id:z.string(),step:z.string(),target_step:z.string(),operation:z.string(),
+      sources:z.object({item_quality:z.string().optional()}).optional()})).optional(),
+    in_flight:z.array(z.string()).optional(),ready:z.array(z.string()).optional(),spent_attempts:z.number().optional(),
+    recovery_work:z.object({revision:z.number().int().positive(),progress:z.array(z.number()),
+      tasks:z.array(z.object({id:z.string(),task_id:z.string().optional(),operation:z.string(),step:z.string(),target_step:z.string(),
+        route_id:z.string().optional(),valid_from:z.number().int().optional(),
+        repair_stalled:z.object({without_gain:z.number().int().nonnegative().optional(),
+          repeated:z.number().int().nonnegative().optional(),reroute_available:z.boolean().optional()}).optional(),
+        scope:z.record(z.string(),z.unknown()),checks:z.array(z.string()),
+        corrections:z.array(z.object({check:z.string(),reason:z.string(),fix:z.string().optional()}).passthrough()).optional(),
+        completion:z.object({tool:z.string(),binding:z.string(),step:z.string()}).passthrough()}))
+    }).optional()}).optional(),
+  serviceBlock:z.object({tool:z.string(),reason:z.string()}).nullable().optional(),
   error:z.string(), review:ReviewSnapshot.nullable(), completed:z.number(), total:z.number(), delivered:z.boolean(),
   pendingCaptures:z.array(z.object({run:z.string(),name:z.string()})), stopReason:z.string(),
   capture_budget:z.record(z.string(),z.unknown()).nullable().optional(),
 });
-const State = z.object({view:ProductionView, planReview:ReviewSnapshot.nullable(), errorTool:z.string(), errorCallSeq:z.number(), notices:z.array(z.string()), interruption:z.string(), interruptionSeq:z.number(),
+const State = z.object({...ProgressState.shape,subagent:z.boolean().optional(),view:ProductionView, planReview:ReviewSnapshot.nullable(), errorTool:z.string(), errorCallSeq:z.number(), notices:z.array(z.string()), interruption:z.string(), interruptionSeq:z.number(),
+  management:z.object({start:z.number(), edits:z.number()}).optional(),
   progressNotice:z.object({fingerprint:z.string(),textSeq:z.number(),at:z.number()}).nullable(),
-  captureRun:z.string().optional(),
+  retainedProgress:z.record(z.string(),z.string()),
+  trajectoryCheckpoints:z.record(z.string(), z.object({samples:z.number(),episodes:z.number()})),
+  captureRun:z.string().optional(), requestSeq:z.number().int().optional(), requestAction:z.enum(['new','append']).optional(), roundStartSeq:z.number().int().optional(),
+  requestSettings:z.object({execution_mode:z.enum(['production','exploration']),
+    quantity_contract:z.enum(['exact','minimum','best_effort']), target_items:z.number().int().positive().optional()}).optional(),
+  completedSeq:z.number().int().optional(),
+  planAttempts:z.number().int().nonnegative().optional(),
+  recoveryRounds:z.object({key:z.string(),submitted:z.boolean(),count:z.number(),
+    sequence:z.number().optional(),
+    claims:z.record(z.string(),z.object({issued:z.number(),round:z.number(),at:z.number(),
+      offered:z.array(z.string()).optional()})).optional(),
+    attempts:z.record(z.string(),z.number()).optional(),seen:z.array(z.string()).optional()}).optional(),
   lastResponse:z.object({seq:z.number(),visible:z.boolean()}),
-  calls:z.record(z.string(), z.object({name:z.string(), workspace:z.string(), plan:z.string(), scene:z.string(), seq:z.number()}))});
-/** 提取消息中的可见文本块，合并并去掉两端空白。 */
-const visible = message => (message?.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n').trim();
-/** 尝试解析事件中的 JSON 文本，解析失败时返回空值供投影忽略。 */
-const parse = text => {try {return JSON.parse(text);} catch {return null;}};
+  calls:z.record(z.string(), z.object({name:z.string(), workspace:z.string(), plan:z.string(), scene:z.string(), seq:z.number(), recovery:z.object({key:z.string(),ids:z.array(z.string())}).optional()}))});
 const modelTools = new Set(['benchforge_diffusion','benchforge_scene_sam3','benchforge_depth','benchforge_trellis','benchforge_isaac_sim']);
-const executionStages = new Set(STAGES.slice(1).map(stage=>stage.id));
-/** 计划的全部步骤都已完成；用户重新发起生产后状态会变化，但步数仍能证明上一次运行已结束。 */
-const runFinished = view => view.total>0 && view.completed>=view.total;
-const workflowReceipts = new Set(['benchforge_pipeline_plan','benchforge_pipeline_run','benchforge_pipeline_status','benchforge_stage_review']);
-/** 合并生产视图变化，并保留 S1 复核回执供后续阶段判断同一计划的执行修补。 */
-const patch = (state, event, changes) => ({...state,planReview:changes.review?.stage==='S1'?changes.review:state.planReview,
-  view:{...state.view, revision:event.seq, lastEventAt:event.time || 0, ...changes}});
-/** 仅在服务端确认同一计划复用已放行的 S1 审核时，保留已进入后续阶段的执行状态。 */
-function retainsExecution(state,call,receipt,snapshot) {
-  const revision=receipt.review_revision;
-  return state.view.active && executionStages.has(state.view.stage) && call.name==='benchforge_pipeline_plan' &&
-    receipt.production_contract==='benchforge.production-stages/v1' && receipt.state==='planned' &&
-    typeof receipt.plan==='string' && Boolean(receipt.plan) && revision?.kind==='execution_repair' &&
-    revision.review_reused===true && Boolean(state.view.plan) && revision.base_plan===state.view.plan &&
-    snapshot?.stage==='S1' && snapshot.review_id===state.planReview?.review_id && ['elapsed','continued'].includes(snapshot.state);
+const managementEdits = new Set(['timeline_tasks', 'timeline_tree', 'todo_write', 'update_goal']);
+const managementReads = new Set(['timeline_read', 'timeline_pull', 'get_goal']);
+
+// Count paired administrative edits by effect. Rotating titles, notes and task
+// IDs still produces the same effect. A real tool attempt ends the streak.
+function managementStreak(state, call, event) {
+  if (!call || !state.view.active || state.subagent) return state;
+  const name = event.data.meta?.benchforgeInvocation?.resolved?.name || call.name;
+  if (managementReads.has(name)) return state;
+  const previous = state.management;
+  if (!managementEdits.has(name)) return previous ? {...state, management:undefined} : state;
+  return {...state, management:{start:previous?.start ?? event.seq, edits:(previous?.edits ?? 0) + 1}};
+}
+// Backend revisions track freshness. The retry window advances on verified
+// coverage or a new trajectory checkpoint, even when the task list is stable.
+export function recoveryKey(agentId, view, work) {
+  if (work.tasks?.length && work.tasks.every(task => task.route_id)) {
+    // The envelope owns transport leases. Individual, backend-issued routes
+    // own attempts, including across progress in unrelated shards.
+    return JSON.stringify(['benchforge/recovery',agentId,view.run,view.decision.contract_rev ?? null]);
+  }
+  const progress = view.productionProgress?.counts ?? [...work.progress, view.decision.authored];
+  return JSON.stringify(['benchforge/recovery', agentId, view.run, view.decision.contract_rev ?? null,
+    progress, view.trajectoryProgress || 0]);
+}
+
+// Keep parallel shards and genuinely different repairs independent. File names,
+// diagnostics, candidate IDs and preview arguments can rotate on every failure.
+export function recoveryAttemptKey(task) {
+  if (task.route_id) return task.route_id;
+  const {step, target_step, operation, completion, scope} = task;
+  const checks = task.checks?.length ? task.checks : (task.corrections || []).map(row => row.check);
+  const codes = [...new Set(checks.filter(check => /^[a-zA-Z][\w.-]*$/.test(check)))].sort();
+  const templates = Object.keys(scope?.missing || {}).sort();
+  const controls = Object.entries(scope?.required_controls || {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([item, roles]) => [item, [...new Set(roles)].sort()]);
+  const replay = completion.automatic_bindings?.replay_deficient_step?.question_evidence;
+  return JSON.stringify([step, target_step, operation, templates, codes, completion.tool, completion.binding,
+    scope?.measurement_slots, scope?.items?.slice().sort(), scope?.groups?.slice().sort(),
+    scope?.evidence_rows?.slice().sort(), operation === 'collect_evidence' ? null : scope?.rows,
+    completion.dispatch_batch?.feature_id, completion.preflight?.action, replay?.startsWith('auto:') ? replay : null,
+    ...(controls.length ? [controls] : [])]);
+}
+
+// Carry a small binding identity across the call/result boundary. Failed
+// transport, status reads and replay for a different shard cost no repair round.
+function submission(state, name, raw) {
+  const {view, recoveryRounds:rounds} = state;
+  const work = view.decision?.recovery_work;
+  if (!rounds || !work || name !== 'benchforge_pipeline_run') return;
+  const args = typeof raw === 'string' ? parse(raw) : raw;
+  if (!args?.bindings || args.preflight_only || args.validate_only ||
+      (args.run && !sameWorkspacePath(view.workspace, args.run, view.run)) ||
+      (args.plan && !sameWorkspacePath(view.workspace, args.plan, view.plan))) return;
+  const agentId = parse(rounds.key)?.[1];
+  if (rounds.key !== recoveryKey(agentId, view, work)) return;
+  const recovery = args.bindings.recovery;
+  const references = Array.isArray(recovery) ? recovery : [recovery];
+  const replays = Array.isArray(args.bindings.replay_deficient_steps)
+    ? args.bindings.replay_deficient_steps : [args.bindings.replay_deficient_step];
+  const ids = work.tasks.filter(({completion,scope,task_id,valid_from}) => {
+    const {binding,step} = completion;
+    if (completion.tool !== name) return false;
+    if (task_id && references.some(ref => ref?.task_id === task_id && Number.isSafeInteger(ref.state_rev) &&
+        ref.state_rev >= (valid_from ?? view.decision.state_rev) && ref.state_rev <= view.decision.state_rev))
+      return true;
+    if (sourceReplays(completion).some(route => replays.some(row => row?.step === route.step &&
+        route.requires.every(field => typeof row[field] === 'string' && row[field])))) return true;
+    const value = args.bindings[binding];
+    if (binding === 'replay_deficient_step') return replays.some(row => row?.step === step);
+    if (!value || typeof value !== 'object') return false;
+    if (binding === 'question_quality_controls' && scope.items?.length)
+      return scope.items.some(item => Object.hasOwn(value,item));
+    return Object.hasOwn(value,step) && Boolean(value[step]);
+  }).map(recoveryAttemptKey);
+  if (ids.length) return {key:rounds.key, ids};
+}
+
+function settleSubmission(state, match, message) {
+  const rounds = state.recoveryRounds;
+  if (!match || rounds?.key !== match.key || message?.isError) return state;
+  const work = state.view.decision?.recovery_work;
+  if (!work?.tasks.length || state.view.decision.in_flight?.length ||
+      recoveryKey(parse(match.key)[1], state.view, work) !== match.key) return state;
+  const attempts = {...rounds.attempts};
+  const seen = new Set(rounds.seen);
+  for (const id of match.ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    attempts[id] = (attempts[id] || 0) + 1;
+  }
+  const count = Math.min(...work.tasks.map(task => attempts[recoveryAttemptKey(task)] || 0));
+  const claims = {...rounds.claims};
+  for (const id of match.ids) delete claims[id];
+  return {...state, recoveryRounds:{...rounds, submitted:true, count, attempts, seen:[...seen], claims}};
 }
 
 export const productionProjection = {
-  key:PRODUCTION_PROJECTION, stateVersion:17, stateSchema:State,
-  /** 根据会话头建立空生产状态，初始化工具追踪、通知和阶段进度字段。 */
-  init:header => ({calls:{},planReview:null,progressNotice:null,errorTool:'',errorCallSeq:0,notices:[],interruption:'',interruptionSeq:0,lastResponse:{seq:-1,visible:false},view:{revision:0,active:false,running:false,turn:0,workflowTurn:0,startedAt:0,lastTextAt:0,lastTextSeq:-1,
+  key:PRODUCTION_PROJECTION, stateVersion:41, stateSchema:State,
+  /** Initialize an empty production state from the session header, setting up tool tracking, notification, and stage progress fields. */
+  init:header => ({subagent:header.origin==='subagent',calls:{},planReview:null,progressNotice:null,errorTool:'',errorCallSeq:0,retainedProgress:{},trajectoryCheckpoints:{},notices:[],interruption:'',interruptionSeq:0,lastResponse:{seq:-1,visible:false},view:{revision:0,active:false,running:false,turn:0,workflowTurn:0,startedAt:0,lastTextAt:0,lastTextSeq:-1,
     lastEventAt:0,lastTool:'',tools:0,shells:0,models:[],workspace:header.cwd || '',plan:'',run:'',state:'idle',stage:'',
     error:'',pendingCaptures:[],stopReason:'',review:null,completed:0,total:0,delivered:false}}),
-  /** 把原生轮次、工具和通知事件归约为生产状态；批量工具派发沿用标准调用与结果处理。 */
+  /** Reduce native turns, tool, and notification events to production state; batch tool dispatch follows standard call and result handling. */
   apply(state,event) {
+    if (historicalReplacement(event)) return state;
+    if (state.management && (event.type === 'turn/start' ||
+        event.type === 'user/message' && (event.data.source?.kind === 'user' || event.data.source?.preparationReady)))
+      state = {...state, management:undefined};
+    state = workProgress(state,event);
     if (event.type === 'tool/ptc-dispatch') {
       const data=event.data;
       const called=productionProjection.apply(state,{...event,type:'tool/call',data:{callId:data.subCallId,name:data.name,arguments:JSON.stringify(data.arguments)}});
@@ -59,33 +188,122 @@ export const productionProjection = {
         message:{toolCallId:data.subCallId,isError:data.isError,content:data.content}}});
     }
     const {view} = state;
-    if(event.type === 'turn/start') return patch({...state,interruption:'',interruptionSeq:0,lastResponse:{seq:-1,visible:false}},event,{running:true,stopReason:'',turn:event.data.turn,startedAt:event.time,lastTextAt:event.time,lastTextSeq:-1,delivered:false});
-    if(event.type === 'turn/end') return patch({...state,...(event.data.reason?.kind==='error'?{errorTool:''}:{}),interruption:event.data.reason?.reason?.kind || '',interruptionSeq:event.seq},event,{running:false,
-      stopReason:event.data.reason?.kind==='completed'?'':event.data.reason?.reason?.reason || event.data.reason?.reason?.kind || event.data.reason?.kind || '',
-      ...(event.data.reason?.kind==='error'?{error:event.data.reason.error?.message || 'Production turn failed'}:{}),
-      ...(event.data.reason?.kind === 'aborted' ? {state:'interrupted'} :
-        view.active && view.workflowTurn===view.turn && !['completed','waiting_user','paused','needs_input','needs_evidence','needs_plan_revision','blocked','failed'].includes(view.state)
-          ? {state:event.data.reason?.kind==='completed' && view.pendingCaptures.length ? 'waiting_capture' : 'incomplete'} : {})});
-    if(event.type === 'user/message' && isProductionRequest(event.data))
-      return patch({...state,errorTool:''},event,{active:true,workflowTurn:view.turn,state:view.plan?'running':'planning',stage:view.stage||'S1',error:'',capture_budget:null});
+    if(event.type === 'turn/start') {
+      // Restored turns resume their actual stage while retaining authoritative
+      // user controls until a new pipeline receipt updates the execution state.
+      const resumeProduction = view.active && view.plan &&
+        view.state === 'interrupted' && view.stopReason === 'disposed';
+      const resumeDraft = view.planCorrection && !view.run && !view.review && !view.serviceBlock &&
+        view.state==='interrupted' && ['disposed','parent'].includes(view.stopReason);
+      const resumedState = ['waiting_user','paused','needs_input','check_failed','superseded']
+        .includes(view.review?.state) ? view.review.state : 'running';
+      return patch({...state,interruption:'',interruptionSeq:0,lastResponse:{seq:-1,visible:false}},event,
+        {running:true,stopReason:'',turn:event.data.turn,startedAt:event.time,lastTextAt:event.time,
+          lastTextSeq:-1,delivered:view.state==='completed' && view.delivered,
+          ...(resumeProduction ? {state:resumedState,workflowTurn:event.data.turn} : {}),
+          ...(resumeDraft ? {state:'needs_plan_revision',workflowTurn:event.data.turn} : {})});
+    }
+    if(event.type === 'turn/end') {
+      const reason=event.data.reason;
+      const gatewayBusy = reason?.kind === 'error' &&
+        (['RATE_LIMIT','TRANSPORT'].includes(reason.error?.code) ||
+          reason.error?.code === 'SERVER' && /^(?:429|502|503|504)\b/.test(reason.error.message || '')) &&
+        view.active && state.requestSeq !== undefined &&
+        (!view.run && view.stage === 'S1' || view.state === 'completed' && state.requestSeq > state.completedSeq);
+      const gate=reviewChanges(view,{review:view.review}).state;
+      const status=reason?.kind==='aborted' ? 'interrupted' :
+        ['waiting_user','paused','needs_input','check_failed'].includes(gate) ? gate :
+        ['waiting','waiting_user','paused','needs_input','check_failed','needs_evidence','needs_plan_revision','blocked','failed'].includes(view.state)
+          ? view.state : reason?.kind==='completed' && view.pendingCaptures.length ? 'waiting_capture' : 'incomplete';
+      return patch({...state,...(reason?.kind==='error'?{errorTool:''}:{}),interruption:reason?.reason?.kind || '',interruptionSeq:event.seq},event,{running:false,
+        stopReason:gatewayBusy ? 'gateway_busy' :
+          reason?.kind==='completed'?'':reason?.reason?.reason || reason?.reason?.kind || reason?.kind || '',
+        ...(reason?.kind==='error' && view.state!=='completed'?{error:view.serviceBlock?.reason || view.planCorrection?.issue || reason.error?.message || 'Production turn failed'}:{}),
+        ...(view.state!=='completed' && (reason?.kind==='aborted' || view.active && view.workflowTurn===view.turn) ? {state:status} : {})});
+    }
+    if (event.type === 'user/message' && event.data.source?.kind === 'dsh/output-limit-continue' && view.active)
+      return patch(state, event, {workflowTurn: view.turn});
+    if(event.type === 'user/message' && isProductionRequest(event.data)) {
+      const {requestAction: _priorAction, requestSeq: _priorSeq, requestSettings: _priorSettings, ...rest} = state;
+      const requestAction = isNewProductionRequest(event.data) ? 'new' : isAppendProductionRequest(event.data) ? 'append' : undefined;
+      const requestSettings = productionRequestSettings(event.data);
+      return patch({...rest,errorTool:'',planAttempts:0,...(requestAction ? {requestAction, requestSeq:event.seq, requestSettings} : {})},event,{active:true,productionStartedAt:event.time,productionProgress:undefined,decision:undefined,awaitingFirstDecision:undefined,planCorrection:undefined,evidenceWork:undefined,workflowTurn:view.turn,state:view.state==='completed'?'completed':view.plan?'running':'planning',stage:view.stage||'S1',error:'',serviceBlock:null,capture_budget:null});
+    }
+    if(event.type === 'user/message' && event.data.source?.kind==='user') {
+      const text=(event.data.content || []).filter(block=>block.type==='text').map(block=>block.text).join('\n').trim();
+      if(state.requestSeq !== undefined && new RegExp(String.raw`^(?:${historic.resume}|${historic.resumeExecution}|continue)[${historic.period}.!${historic.exclamation}]?$`, 'i').test(text))return state;
+      const {requestSeq, requestAction, requestSettings, ...rest} = state;
+      return rest;
+    }
+    // Progress events from old sessions may still carry audit snapshots; preserve their business state during replay.
     if(event.type === 'user/message' && event.data.source?.kind==='benchforge/production-progress')
       return patch({...state,progressNotice:event.data.source.progress || state.progressNotice},event,reviewChanges(view,event.data.source));
-    if(event.type === 'user/message' && ['benchforge/production-resume','benchforge/production-check-failed','benchforge/production-continue'].includes(event.data.source?.kind)) {
-      const key=event.data.source.noticeKey;
-      return typeof key==='string'&&!state.notices.includes(key)
-        ? patch({...state,notices:[...state.notices.slice(-63),key]},event,{workflowTurn:view.turn,...reviewChanges(view,event.data.source)}) : state;
+    if(event.type === 'user/message' && ['benchforge/production-resume','benchforge/production-check-failed',
+      'benchforge/production-continue','benchforge/s2-receipts'].includes(event.data.source?.kind)) {
+      const keys=[event.data.source.noticeKey,...(event.data.source.noticeKeys || [])]
+        .filter(key=>typeof key==='string' && !state.notices.includes(key));
+      if(view.state==='completed') {
+        const retry = event.data.source.newRequest && state.requestSeq > state.completedSeq &&
+          event.data.source.requestSeq === state.requestSeq;
+        if ((!event.data.source.completedDelivery && !retry) || !keys.length) return state;
+        return patch({...state,notices:[...state.notices,...new Set(keys)].slice(-128)},event,
+          retry ? {workflowTurn:view.turn} : {});
+      }
+      const notice = event.data.source.noticeKey;
+      if (keys.includes(notice) && event.data.source.planCorrectionSeq===view.planCorrection?.seq &&
+          view.planCorrection && event.data.source.requestSeq===state.requestSeq)
+        state = {...state,planAttempts:(state.planAttempts ?? 0)+1};
+      if (keys.includes(notice) && notice?.startsWith('["benchforge/recovery",')) {
+        const key = notice.replace(/:recovery:\d+$/, '');
+        const parts = parse(key);
+        const work = view.decision?.recovery_work;
+        if (work && Array.isArray(parts) && key === recoveryKey(parts[1], view, work)) {
+          const previous = state.recoveryRounds?.key === key ? state.recoveryRounds : null;
+          // Only a consumed host handoff leases a scope to this parent. An
+          // accepted matching submission settles it in settleSubmission.
+          const claims = {...previous?.claims};
+          for (const entry of keys) {
+            if (!entry.startsWith('["benchforge/recovery-handoff",')) continue;
+            const claim = parse(entry);
+            if (claim?.[1] !== key || !work.tasks.some(task=>recoveryAttemptKey(task)===claim[2])) continue;
+            const [, , id, round, , offers] = claim;
+            const previousClaim = claims[id]?.round === round ? claims[id] : null;
+            const offered = new Set(previousClaim?.offered);
+            if (Array.isArray(offers)) for (const value of offers)
+              if (typeof value === 'string') offered.add(value);
+            claims[id] = {issued:(previousClaim?.issued ?? 0)+1,round,at:event.time,
+              ...(offered.size && {offered:[...offered]})};
+          }
+          const sequence = Number(notice.match(/:recovery:(\d+)$/)?.[1] || 0);
+          state = {...state, recoveryRounds:{key, submitted:false, count:previous?.count || 0,
+            claims, sequence:Math.max(previous?.sequence || 0,sequence),
+            attempts:previous?.attempts || {}, seen:[]}};
+        }
+      }
+      const progress = event.data.source.sceneProgress;
+      const scoped = event.data.source.kind==='benchforge/s2-receipts' && view.stage==='S2' &&
+        progress?.plan===view.plan && progress.run===view.run;
+      const sceneProgress = scoped && ProductionView.shape.sceneProgress.safeParse(progress);
+      return keys.length
+        ? patch({...state,notices:[...state.notices,...new Set(keys)].slice(-128)},event,
+          {workflowTurn:view.turn,...reviewChanges(view,event.data.source),
+            ...(sceneProgress?.success ? {sceneProgress:sceneProgress.data} : {})}) : state;
     }
     if(event.type === 'user/message' && event.data.source?.kind === 'benchforge/capture-watch' && view.active) {
       const capture = event.data.source.capture;
+      if(state.roundStartSeq && capture?.run_id!==state.captureRun && !view.pendingCaptures.some(row=>row.run===capture?.run_id)) return state;
       const pendingCaptures=view.pendingCaptures.filter(row=>row.run!==capture?.run_id);
-      // 运行完成后的采集不属于该次生产，只更新待返回列表。
+      // Post-run collection does not belong to that production run; it only updates the pending return list.
       if (view.state==='completed') return patch(state,event,{pendingCaptures});
       const otherScene = state.captureRun && capture?.run_id !== state.captureRun;
       if (capture && ((otherScene && capture.capture_budget) || (view.capture_budget && otherScene)))
         return pendingCaptures.length === view.pendingCaptures.length ? state : patch(state,event,{pendingCaptures});
+      if(['retained_views','native_trajectory'].includes(capture?.workflow))
+        return patch({...state,retainedProgress:{...state.retainedProgress,[capture.run_id]:capture.state}},event,
+          {pendingCaptures,workflowTurn:view.turn,...(view.state==='waiting_capture'?{state:'running'}:{})});
       if(capture?.state==='SUCCEEDED' && capture.workflow && capture.workflow!=='scene' && !capture.failed)
         return patch(state,event,{pendingCaptures,workflowTurn:view.turn,...(view.state==='waiting_capture'?{state:'running'}:{})});
-      // 历史计划曾把展示退回 S1；随后真实采集回执证明已进入场景阶段，重放即可恢复。
+      // The historical plan once reverted display to S1; subsequent real collection receipts proved entry into the scene phase, so replay can restore it.
       const sceneStage=(!capture?.workflow || capture.workflow==='scene') &&
         view.stage==='S1' && (!view.review || ['elapsed','continued'].includes(view.review.state));
       if(capture) return patch({...state,errorTool:''},event,
@@ -93,146 +311,44 @@ export const productionProjection = {
           capture_budget:capture.capture_budget || view.capture_budget || null,
           state:capture.capture_budget||capture.blocked?'blocked':capture.failed?'needs_repair':
           capture.state==='SUCCEEDED'?'scene_ready':'capture_error',
-        error:capture.capture_budget?'本场景的正式采集预算已用完。':capture.blocked?(event.data.source.summary || '执行受阻，任务未完成。'):
-          capture.state==='observer_failed'?(capture.error || '后台跟踪失败，请恢复原作业跟踪。'):capture.failed?(capture.error || '后台作业或场景验收失败。读取实际报告并修复。'):''});
+        error:capture.capture_budget?'The formal collection budget for this scenario has been exhausted.':capture.blocked?(event.data.source.summary || 'Execution blocked; task incomplete.'):
+          capture.state==='observer_failed'?(capture.error || 'Background tracking failed; restore original job tracking.'):capture.failed?(capture.error || 'Background job or scenario acceptance failed. Read the actual report and fix it.'):''});
     }
     if(event.type === 'assistant/message') {
       const hasText=Boolean(visible(event.data.message));
       return patch({...state,lastResponse:{seq:event.seq,visible:hasText}},event,hasText?{lastTextAt:event.time,lastTextSeq:event.seq}:{});
     }
-    if(event.type === 'deliverables/presented') return patch(state,event,{delivered:true});
+    if(event.type === 'deliverables/presented') {
+      if (view.state !== 'completed' || !Number.isSafeInteger(state.completedSeq) ||
+          event.seq <= state.completedSeq || !event.data.files?.length) return state;
+      return patch(state,event,{delivered:true});
+    }
     if(event.type === 'tool/call') {
       const {callId} = event.data, name = canonicalToolName(event.data.name), args = parse(event.data.arguments) || {};
-      if(!name.startsWith('benchforge_')&&!view.active)return state;
-      const next = {...state,calls:{...state.calls,[callId]:{name,workspace:args.workspace || view.workspace,plan:args.plan || '',scene:typeof args.name==='string'?args.name:(typeof args.scene_program_path==='string'?args.scene_program_path.split(/[\\/]/).pop():''),seq:event.seq}}};
+      // A helper can be waiting for its parent without having a production view of its own.
+      if(!name.startsWith('benchforge_') && !view.active && !state.subagent)return state;
+      const recovery = submission(state, name, args);
+      const next = {...state,calls:{...state.calls,[callId]:{name,...(recovery ? {recovery} : {}),workspace:args.workspace || view.workspace,plan:args.plan || '',scene:typeof args.name==='string'?args.name:(typeof args.scene_program_path==='string'?args.scene_program_path.split(/[\\/]/).pop():''),seq:event.seq}}};
+      if (!view.active && !name.startsWith('benchforge_')) return next;
       const workflow=['benchforge_pipeline_plan','benchforge_pipeline_run'].includes(name);
       return patch(next,event,{...(workflow?{active:true,workflowTurn:view.turn,...(!view.active?{state:'planning',stage:'S1'}:{})}:{}),
         lastTool:name,tools:view.tools+1,shells:view.shells+(name==='bash'?1:0),
         models:modelTools.has(name)&&!view.models.includes(name)?[...view.models,name]:view.models});
     }
-    if(event.type !== 'tool/result' || event.surfaceOp === 'replace') return state;
-    const message = event.data.message, callId = message?.source?.callId || message?.toolCallId;
-    const recorded = state.calls[callId];
+    if (event.type !== 'tool/result') return state;
     const resolved = event.data.meta?.benchforgeInvocation?.resolved;
-    const call = recorded && {...recorded, name: resolved?.name || recorded.name,
-      workspace: resolved?.arguments?.workspace || recorded.workspace};
-    if(!call) return state;
-    const calls = {...state.calls}; delete calls[callId];
-    const next = {...state,calls};
-    if(!call.name.startsWith('benchforge_')) return next;
-    // 大回执的可见文本会被宿主截断，流程工具另在 meta 中附带精简回执。
-    const text = visible(message);
-    const receipt = parse(text) ?? (workflowReceipts.has(call.name) ? event.data.meta?.benchforgeReceipt : null) ?? null;
-    const budget = captureProducers.has(call.name) && budgetRejection(receipt || text);
-    if (budget && view.active && ['S1','S2'].includes(view.stage)) {
-      if (!state.captureRun || budgetMatches(budget, state.captureRun))
-        return patch({...next,errorTool:call.name,errorCallSeq:call.seq},event,{workflowTurn:view.turn,
-          stage:'S2',state:'blocked',capture_budget:budget,error:receipt?.detail || '本场景的正式采集预算已用完。'});
-      return next;
-    }
-    if(message?.isError || event.data.error) return patch({...next,errorTool:call.name,errorCallSeq:call.seq},event,{error:text.slice(0,700)});
-    if(!receipt || typeof receipt !== 'object') return next;
-    // 计划预检只描述准备稿，不能覆盖正在执行的阶段、运行和审核。
-    if(call.name==='benchforge_pipeline_plan' && receipt.state!=='planned') {
-      if(receipt.state==='needs_execution_repair') return patch(next,event,{
-        state:'needs_repair',stage:receipt.stage || view.stage,plan:receipt.plan || view.plan,
-        run:receipt.run || view.run,error:receipt.error || '',workflowTurn:view.turn,
-        completed:receipt.completed ?? view.completed,total:receipt.total_steps ?? view.total,
-        review:view.review?.stage===receipt.stage ? view.review : null,
-      });
-      if(executionStages.has(view.stage)) return patch(next,event,
-        receipt.issues?.length ? {error:receipt.issues.join('\n').slice(0,700)} : {});
-    }
-    const activated = receipt.production_contract === 'benchforge.production-stages/v1';
-    const review = receipt.stage_review || (call.name==='benchforge_stage_review'?receipt:null);
-    const snapshot=reviewSnapshot(review,view.review);
-    // 后续阶段可能已清空当前复核；仍用保留的 S1 版本拒绝过期计划回执。
-    if(snapshot?.stage==='S1' && state.planReview && !currentReviewSnapshot(state.planReview,snapshot,{allowNewReview:true})) return next;
-    // 后续阶段读取已放行的 S1 历史回执属于查询，不能令进度退回计划阶段。
-    if(call.name==='benchforge_stage_review' && executionStages.has(view.stage) &&
-        snapshot?.stage==='S1' && snapshot.review_id===state.planReview?.review_id &&
-        ['elapsed','continued'].includes(snapshot.state)) return {...next,planReview:snapshot};
-    // 运行完成后读取已放行的审核属于查询，不能让已完成的生产退回执行中。
-    if(call.name==='benchforge_stage_review' && view.state==='completed' &&
-        snapshot && ['elapsed','continued'].includes(snapshot.state)) return next;
-    const retained=retainsExecution(state,call,receipt,snapshot);
-    if(call.name==='benchforge_pipeline_plan' && receipt.state==='planned' &&
-        executionStages.has(view.stage) && receipt.production_contract==='benchforge.production-stages/v1' &&
-        !retained && receipt.review_revision?.kind!=='user_edit' && !runFinished(view)) {
-      // 上一次运行全部完成后，新计划可以开始下一批生产。
-      // 已进入 S2–S5 的历史执行不能被普通计划回执或伪造 new_task 倒退到 S1。
-      return patch(next,event,{state:'needs_repair',error:'已有生产阶段不可由新计划回执重置；修复当前阶段并续跑原运行。',
-        ...(view.review?.stage==='S1'?{review:null}:{})});
-    }
-    // A slower status/run response can predate a newly committed review notice.
-    // Do not let that receipt restore its stale state, error or stage counters.
-    if(!retained && snapshot && !currentReviewSnapshot(view.review,snapshot,{allowNewReview:true})) return next;
-    const current = Object.values(receipt.steps || {}).find(row=>row.state!=='completed');
-    const changes = {workspace:call.workspace,active:activated || view.active};
-    if (receipt.error) {next.errorTool=call.name;next.errorCallSeq=call.seq;changes.error=String(receipt.error).slice(0,700);}
-    else if (state.errorTool===call.name && call.seq>state.errorCallSeq &&
-        !['failed','error','rejected'].includes(receipt.state || receipt.status)) {
-      next.errorTool='';changes.error='';
-    }
-    if(retained) return patch({...next,planReview:snapshot},event,{...changes,workflowTurn:view.turn,plan:receipt.plan});
-    // 同一运行的状态查询确认完成时，与续跑回执同样推进到已完成。
-    const runCompleted = call.name==='benchforge_pipeline_status' && view.state!=='completed' && receipt.state==='completed' && Boolean(view.run) && receipt.run===view.run;
-    const workflow = call.name==='benchforge_pipeline_plan'||call.name==='benchforge_pipeline_run'||call.name==='benchforge_stage_review'||runCompleted;
-    if(!workflow) {
-      if (view.active && view.stage==='S1' && view.review?.stage==='S1' &&
-          ['elapsed','continued'].includes(view.review.state) && call.name==='benchforge_scene_preflight' &&
-          receipt.schema==='benchforge.scene-diagnostics/v1') {
-        Object.assign(changes,{stage:'S2',state:'running',workflowTurn:view.turn,review:null});
-      }
-      const watchedSubmission=captureProducers.has(call.name) && trackedSubmission(receipt);
-      if(view.active && typeof receipt.run_id==='string' && (watchedSubmission || (call.name==='benchforge_wait' && backgroundWaitRun(receipt)))) {
-        if(!view.pendingCaptures.some(row=>row.run===receipt.run_id))
-          changes.pendingCaptures=[...view.pendingCaptures,{run:receipt.run_id,name:call.scene || receipt.task_id || receipt.run_id}];
-        changes.workflowTurn=view.turn;
-      }
-      if((['benchforge_scene_status','benchforge_wait'].includes(call.name) && terminalCapture(receipt)) ||
-        (call.name==='benchforge_cancel' && receipt.cancel_requested===true)) {
-        changes.pendingCaptures=view.pendingCaptures.filter(row=>row.run!==receipt.run_id);
-        if(changes.pendingCaptures.length!==view.pendingCaptures.length)changes.workflowTurn=view.turn;
-      }
-      if(view.active && view.state!=='completed' && captureProducers.has(call.name) && receipt.run_id) {
-        next.captureRun=receipt.run_id;
-        Object.assign(changes,{workflowTurn:view.turn,state:'waiting_capture',stage:view.stage==='S1'?'S2':view.stage,review:null,capture_budget:null});
-        if(receipt.watch?.accepted===false) Object.assign(changes,{state:'capture_error',error:receipt.watch.error || '后台跟踪尚未登记，请用运行编号恢复跟踪。'});
-      }
-      if(view.active && call.name==='benchforge_scene_blocker' && receipt.state==='blocked') {
-        next.errorTool=call.name;next.errorCallSeq=call.seq;
-        Object.assign(changes,{workflowTurn:view.turn,state:'blocked',error:receipt.reason});
-      }
-      return patch(next,event,changes);
-    }
-    changes.workflowTurn=view.turn;
-    if(!view.plan&&call.plan)changes.plan=call.plan;
-    if(receipt.plan && typeof receipt.plan==='string') changes.plan = receipt.plan;
-    if(receipt.run && typeof receipt.run==='string') changes.run = receipt.run;
-    if(receipt.state) changes.state=receipt.state;
-    if(['completed','needs_evidence','needs_input','failed','needs_plan_revision'].includes(receipt.state)) changes.review=null;
-    if(receipt.stage) changes.stage=receipt.stage;
-    else if(current?.result?.stage) changes.stage=current.result.stage;
-    if(receipt.steps) changes.completed=Object.values(receipt.steps).filter(row=>row.state==='completed').length;
-    if(receipt.total_steps) changes.total=receipt.total_steps;
-    if(review?.review_id) {
-      if(snapshot){changes.review=snapshot;changes.stage=snapshot.stage;
-        if(call.name==='benchforge_stage_review' && ['elapsed','continued'].includes(snapshot.state))changes.state='running';}
-    }
-    // 运行完成或进入新阶段后，旧阶段的报错不再代表当前缺项。
-    if(!receipt.error && (changes.state==='completed' || (changes.stage && changes.stage!==view.stage))) {
-      next.errorTool='';changes.error='';
-    }
-    if(activated && receipt.state==='planned') {
-      next.planReview=null;
-      delete next.captureRun;
-      if(receipt.review_revision?.kind==='new_task') changes.pendingCaptures=[];
-      Object.assign(changes,{run:'',completed:0,total:receipt.total_steps || 4,delivered:false,capture_budget:null});
-    }
-    if((call.name==='benchforge_pipeline_run' || runCompleted) && receipt.state==='completed') changes.pendingCaptures=[];
-    if (/^S[3-5]$/.test(changes.stage || '')) changes.capture_budget=null;
-    return patch(next,event,changes);
+    const message = event.data.message;
+    const call = state.calls[message?.source?.callId || message?.toolCallId];
+    const match = resolved ? submission(state, resolved.name, resolved.arguments) : call?.recovery;
+    const projected = projectToolResult(managementStreak(state, call, event), event);
+    if (!call || !match || projected.view.run !== state.view.run ||
+        !(projected.view.decision?.state_rev > state.view.decision?.state_rev))
+      return projected;
+    return settleSubmission(projected, match, message);
   },
-  wire:{viewSchema:ProductionView,/** 返回供界面消费的生产投影视图。 */ view:state=>state.view},
+  wire: {
+    viewSchema: ProductionView,
+    // A cleared optional field must be absent in forwarded session summaries, including restored cells.
+    view: state => Object.fromEntries(Object.entries(state.view).filter(([, value]) => value !== undefined)),
+  },
 };

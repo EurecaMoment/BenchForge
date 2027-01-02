@@ -1,0 +1,42 @@
+name: Native DSH integration
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out pinned DSH source
+        run: git submodule update --init --depth 1 third_party/deepseek-harness4BenchForge
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: third_party/deepseek-harness4BenchForge/package.json
+      - name: Install native build and sandbox tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap ripgrep build-essential pkg-config
+      - name: Enable unprivileged user namespaces for the isolated test runner
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --unshare-user --ro-bind / / -- /bin/true
+      - run: npm ci --prefix src/dsh
+      - run: python -m pip install -e ".[dsh,production,research,test]"
+      - name: Install pinned DSH dependencies
+        working-directory: third_party/deepseek-harness4BenchForge
+        run: pnpm install --frozen-lockfile
+      - name: Build native DSH test support
+        working-directory: third_party/deepseek-harness4BenchForge
+        run: pnpm run build:native-system
+      - name: Native Host contracts
+        run: node third_party/deepseek-harness4BenchForge/node_modules/vitest/vitest.mjs run --config tests/dsh_host_integration/vitest.config.mjs
+      - name: Build DSH for isolated Web lifecycle
+        working-directory: third_party/deepseek-harness4BenchForge
+        run: pnpm run build
+      - name: Web lifecycle contracts
+        run: node tests/dsh_lifecycle/run.mjs third_party/deepseek-harness4BenchForge

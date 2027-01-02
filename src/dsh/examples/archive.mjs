@@ -4,7 +4,7 @@ import {SESSION_FORMAT_VERSION, interruptedTurnClosers} from '@deepseek-ai/dsh-s
 import {assertContiguous, validateStoredEvents} from '@deepseek-ai/dsh-session-persistence';
 
 /** JSONL persistence writes independent Zstandard frames, including a header-only frame. */
-/** 解码拼接的 Zstandard 会话帧并校验归档头，限制解压后总大小以避免无界读取。 */
+/** Decode concatenated Zstandard session frames and validate archive headers, limiting total decompressed size to avoid unbounded reads. */
 export function decodeArchive(bytes) {
   const parts = [];
   let offset = 0, size = 0;
@@ -26,7 +26,7 @@ export function decodeArchive(bytes) {
 }
 
 /** Relocate only declared absolute path roots, including paths inside encoded tool JSON. */
-/** 递归替换示例中的旧路径根，保留名称前缀相同但不属于该根的字符串。 */
+/** Recursively replace old path roots in examples, preserving strings with the same name prefix that do not belong to that root. */
 export function relocate(value, roots, destination) {
   if (typeof value === 'string') {
     for (const root of roots) value = value.replaceAll(root, (match, offset, text) => {
@@ -42,7 +42,7 @@ export function relocate(value, roots, destination) {
 }
 
 /** Import history without starting an Agent or carrying the source machine's permissions. */
-/** 校验示例会话身份，重定位工作区路径并补齐中断轮次，使导入事件可以正常恢复。 */
+/** Validate example session identities, relocate workspace paths, and complete interrupted rounds to ensure imported events can be properly recovered. */
 export async function prepareConversation(file, manifest, workspace, assetRoot, time) {
   const source = decodeArchive(await readFile(file));
   if (source.header.id !== manifest.sessionId) throw new Error('Example conversation identity differs from its manifest');
@@ -50,7 +50,7 @@ export async function prepareConversation(file, manifest, workspace, assetRoot, 
   const roots = [...new Set([source.header.cwd, ...manifest.pathRoots].filter(Boolean))].sort((a, b) => b.length - a.length);
   const events = relocate(source.events, roots, assetRoot.replaceAll('\\', '/'));
   events.push(...interruptedTurnClosers(events));
-  /** 按当前事件数量分配连续序号并追加导入修复事件。 */
+  /** Assign sequential numbers based on current event count and append import repair events. */
   const append = (type, data) => events.push({type, seq: events.length, time, data});
   append('agent-preset/selected', {agentPreset: 'benchforge'});
   append('working-directory/change', {cwd: workspace});
@@ -65,5 +65,32 @@ export async function prepareConversation(file, manifest, workspace, assetRoot, 
     }))});
   assertContiguous(header.id, events, 0);
   validateStoredEvents(header, events);
-  return {header, events, roots};
+  return {header, events, roots, archiveEventCount: source.events.length};
+}
+
+
+/** Record unavailable archived images through DSH's normal message projection. */
+export async function offloadMissingArchiveImages(session, attachments, archiveEventCount, signal) {
+  const targets = [];
+  for (const seq of session.surface.nodes) {
+    if (seq >= archiveEventCount) continue;
+    const event = session.eventAt(seq);
+    if (event?.type !== 'user/message' && event?.type !== 'tool/result') continue;
+    const images = session.deriveEventMessage(event)?.content.filter(block => block.type === 'image') || [];
+    const imageIndexes = [];
+    for (const [index, block] of images.entries()) {
+      if (block.offloaded) continue;
+      try {
+        await attachments.readImage(block.attachment, signal);
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!attachments.isAttachmentError(error) || error.code !== 'ATTACHMENT_NOT_FOUND') throw error;
+        imageIndexes.push(index);
+      }
+    }
+    if (imageIndexes.length) targets.push({seq, imageIndexes});
+  }
+  signal?.throwIfAborted();
+  if (targets.length) session.append('image/offload', {targets});
+  return targets.length;
 }

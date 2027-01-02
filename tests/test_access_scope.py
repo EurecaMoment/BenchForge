@@ -13,14 +13,14 @@ from service_access.input_policy import check_arguments, resolve_arguments
 
 
 class AccessScopeTests(unittest.TestCase):
-    # 创建临时会话工作区与不可变可信身份，供票据及文件边界验证。
+    # Create temporary session workspaces and immutable trusted identities for ticket and file boundary validation.
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.access = TrustedAccess(AccessScope('host', 'session-a', 'workspace-a', 'owner', 1, 1), str(self.root))
 
-    # 验证访问票据能还原合法身份，并拒绝篡改、错密钥及到期票据。
+    # Verify that access tickets restore valid identities, rejecting tampered, wrong-key, and expired tickets.
     def test_signed_scope_tampering_and_expiration(self):
         with patch('service_access.access_scope.time.time', return_value=1000):
             ticket = sign_ticket(self.access, 'secret')
@@ -33,7 +33,7 @@ class AccessScopeTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             decode_ticket(ticket, 'other-key', now=1001)
 
-    # 验证访问上下文退出后恢复，路径穿越及伪造会话参数均被拒绝。
+    # Verify access context restoration after exit, rejecting path traversal and forged session parameters.
     def test_context_is_restored_and_paths_cannot_escape(self):
         with access_context(self.access):
             self.assertEqual(workspace_path('tasks/new.json', must_exist=False), self.root / 'tasks/new.json')
@@ -46,7 +46,7 @@ class AccessScopeTests(unittest.TestCase):
             check_arguments({'plan': 'tasks/plan.json', 'description': 'Read /etc as a textual example'})
         self.assertIsNone(current_access())
 
-    # 验证任务标签仅定位当前会话内子目录，不能选择其他会话工作区。
+    # Verify that task labels locate only subdirectories within the current session, preventing selection of other session workspaces.
     @unittest.skipUnless(sys.platform == 'linux', 'Scoped task directories require Linux descriptors')
     def test_task_labels_are_not_global_workspaces(self):
         from server.task_workspace import task_directory
@@ -55,7 +55,7 @@ class AccessScopeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 task_directory('../session-b')
 
-    # 验证本地任务路径按会话根解析，远端引用与普通说明文本保持字面含义。
+    # Verify local task paths resolve against the session root; remote references and plain text retain literal meaning.
     def test_task_paths_resolve_in_workspace_independently_of_host_import_directory(self):
         request = {'plan': 'tasks/plan.json', 'run': 'tasks/run', 'description': '/example/text',
                    'source_image': 'https://example.test/image.png',
@@ -72,7 +72,7 @@ class AccessScopeTests(unittest.TestCase):
                 resolve_arguments({'plan': '../outside.json'}, self.root)
 
     def test_asset_member_name_is_not_resolved_as_a_workspace_file(self):
-        """上传来源绑定本地工作区，资产内部路径和句柄必须原样传递。"""
+        """Bind the upload source to the local workspace; internal asset paths and handles must be passed through unchanged."""
         request = {'action': 'upload', 'asset_id': 'owned-asset',
                    'relative_path': 'meshes/rotor.stl',
                    'source_path': 'tasks/drone_villa/work/drone/rotor.stl'}

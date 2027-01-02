@@ -21,11 +21,19 @@ OPERATIONS = {
 }
 
 class Runtime(WorkspaceJobs):
-    # 将空间学习工具请求分派给登记的操作实现并传入配置。
+    def call(self, tool, args):
+        if tool == 'spatial_train' and 'config' in args:
+            args = {**args, 'training_config_path': args['config']}
+            del args['config']
+        return super().call(tool, args)
+
+    # Dispatch spatial learning tool requests to registered operation implementations with configuration.
     def execute(self, tool, args, directory):
+        if tool == 'spatial_generate':
+            args = {**args, '_workspace': str(self.root)}
         return OPERATIONS[tool](args, directory, self.config)
 
-# 解析空间学习命令和 JSON 输入，在指定工作区执行并输出结果。
+# Parse spatial learning commands and JSON input, execute in the specified workspace, and output results.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('tool', choices=[*OPERATIONS, 'status'])

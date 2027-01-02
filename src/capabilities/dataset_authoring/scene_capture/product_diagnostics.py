@@ -6,7 +6,7 @@ import json
 from capabilities.dataset_authoring.scene_capture.spatial_tasks import comparison_family
 
 
-# 按模板统计答案分布和常量基线，标明该诊断不等同模型评测。
+# Compute answer distributions and constant baselines per template, noting that this diagnostic is not a model evaluation.
 def _template_statistics(groups):
     result = {}
     for template, rows in groups.items():
@@ -26,7 +26,6 @@ def _template_statistics(groups):
     return result
 
 
-# 统计模板覆盖、重复比较和答案捷径，为数据选择复核提供依据。
 def collection_diagnostics(public, authority, evidence, candidates, selected, target, scene_family):
     """Measure coverage, repeated comparisons, and answer shortcuts for review."""
     frames = {frame['frame_id']: frame for frame in evidence['frames']}
@@ -150,6 +149,6 @@ def collection_diagnostics(public, authority, evidence, candidates, selected, ta
             'Observations do not certify collection quality or enforce answer balancing.',
             'Majority values are in-sample constant-answer diagnostics, not no-image model evaluations.',
             'Repeated comparison evidence means the same source frame, relation family and object set; repeated wording alone is not a duplicate.',
-            'One scene family cannot establish cross-scene generalization; no corpus-wide split or duplicate audit was performed.',
+            'One scene family cannot establish cross-scene generalization; no corpus-wide duplicate audit was performed.',
         ],
     }

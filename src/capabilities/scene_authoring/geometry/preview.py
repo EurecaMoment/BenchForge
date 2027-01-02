@@ -25,35 +25,36 @@ GUIDANCE = ('geometry_preview.json is program/source-geometry advice before simu
     'without Isaac or a model API. Do not modify the Harness to use it.')
 
 
-# 计算网格统一缩放后的真实尺寸、限制轴和尺寸填充率，保留坐标来源。
+# Compute the true dimensions, axis limits, and size fill ratio of the uniformly scaled mesh, preserving coordinate provenance.
 def mesh_fit_preview(mesh, requested_size, mesh_transform=None):
     _,receipt=transform_mesh_geometry(mesh['vertices'],requested_size,mesh.get('coordinate_frame'),mesh_transform)
     extent=[receipt['oriented_bounds_before_scale'][1][i]-receipt['oriented_bounds_before_scale'][0][i] for i in range(3)]
-    ratios=[requested_size[i]/extent[i] for i in range(3)]
-    scale=min(ratios);actual=receipt['actual_size_m']
+    ratios = {i: requested_size[i] / value for i, value in enumerate(extent) if value > 1e-8}
+    scale = receipt['uniform_scale']
+    actual = receipt['actual_size_m']
     return {**{k:receipt[k] for k in ('actual_size_m','requested_size_limits_m','orientation_deg_xyz','orientation_source','gravity_alignment','uniform_scale','oriented_bounds_before_scale')},
         **({'camera_coordinates':mesh['camera_coordinates']} if mesh.get('camera_coordinates') else {}),
         **({'source_camera':mesh['source_camera']} if mesh.get('source_camera') else {}),
-        'limiting_axes':['xyz'[i] for i in range(3) if math.isclose(ratios[i],scale,rel_tol=1e-8)],
+        'limiting_axes':['xyz'[i] for i, ratio in ratios.items() if math.isclose(ratio,scale,rel_tol=1e-8)],
         'fill_fraction':[actual[i]/requested_size[i] for i in range(3)],
         'axis_target_examples':[{'keep_requested_axis':'xyz'[i],
             'proportional_envelope_m':[extent[j]*ratios[i] for j in range(3)],
-            'exceeds_original_limits_on':['xyz'[j] for j in range(3) if extent[j]*ratios[i]>requested_size[j]+1e-8]} for i in range(3)],
+            'exceeds_original_limits_on':['xyz'[j] for j in range(3) if extent[j]*ratios[i]>requested_size[j]+1e-8]} for i in ratios],
         'semantic_upright':'not_inferred','source':'registered mesh vertices and declared transform'}
 
 
-# 将局部二维点按偏航旋转后平移到世界坐标。
+# Rotate the local 2D point by yaw and translate it into world coordinates.
 def _world_xy(xy,local,yaw):
     c=math.cos(math.radians(yaw));s=math.sin(math.radians(yaw))
     return [xy[0]+local[0]*c-local[1]*s,xy[1]+local[0]*s+local[1]*c]
 
 
-# 计算给定中心、尺寸和偏航矩形的四个世界坐标角点。
+# Compute the four world-coordinate corners of a rectangle given its center, dimensions, and yaw.
 def _corners(xy,size,yaw):
     return [_world_xy(xy,[x*size[0]/2,y*size[1]/2],yaw) for x,y in ((-1,-1),(1,-1),(1,1),(-1,1))]
 
 
-# 用保守有向矩形判断对象是否落在支撑面内，不据此断言接触或稳定。
+# Use conservative oriented bounding boxes to determine if objects lie within support surfaces, without asserting contact or stability.
 def _fits_face(obj,size,face):
     # Conservative oriented bounding rectangle, not mesh contact or stability.
     corners=_corners(obj['xy'],size,obj.get('yaw_deg',0))
@@ -61,8 +62,8 @@ def _fits_face(obj,size,face):
     return all(abs(p[0])<=face['size_xy_m'][0]/2+1e-8 and abs(p[1])<=face['size_xy_m'][1]/2+1e-8 for p in local)
 
 
-# 只读加载场景明确引用的网格，预览放置和支撑尺寸，未知信息保持未知。
-def preview_scene_geometry(program, assets_root=None, mesh_loader=None):
+# Read-only load meshes explicitly referenced by the scene, previewing placement and support dimensions, keeping unknowns unknown.
+def preview_scene_geometry(program, assets_root=None, mesh_loader=None, *, cached_rows=None, cached_warnings=(), mesh_fit_loader=None):
     """Use a validated SceneProgram and read-only registry root or mesh loader.
 
     Only named assets are loaded; no registry scan, writes or semantic pose search.
@@ -70,7 +71,7 @@ def preview_scene_geometry(program, assets_root=None, mesh_loader=None):
     """
     root=Path(assets_root).resolve() if assets_root is not None else None
     cache={};fits={};rows=[];by_id={};warnings=[]
-    # 按资产标识缓存所需网格几何，读取失败时保存可解释的预览错误。
+    # Cache required mesh geometry by asset identifier, saving interpretable preview errors upon read failure.
     def load(asset_id):
         if asset_id not in cache:
             try:
@@ -78,21 +79,31 @@ def preview_scene_geometry(program, assets_root=None, mesh_loader=None):
                 else:
                     if root is None:raise ValueError('asset root unavailable')
                     if not isinstance(asset_id,str) or not re.fullmatch(r'asset_[a-f0-9]{16}',asset_id):raise ValueError('invalid registered asset ID')
-                    path=(root/asset_id/'mesh.json').resolve()
+                    from capabilities.asset_generation.mesh_storage import mesh_path, read_mesh
+                    path=mesh_path(root/asset_id).resolve()
                     if not path.is_relative_to(root):raise ValueError('asset path escapes registry')
-                    value=json.loads(path.read_text(encoding='utf8'))
+                    value=read_mesh(path, vertices_only=True)
                 if not isinstance(value,dict):raise ValueError('mesh record unavailable')
                 cache[asset_id]={key:value.get(key) for key in ('vertices','coordinate_frame','camera_coordinates','source_camera')}
             except (ValueError,KeyError,OSError,TypeError) as exc:cache[asset_id]={'preview_error':type(exc).__name__+': '+str(exc)[:160]}
         return cache[asset_id]
     indexes={obj['id']:index for index,obj in enumerate(program['objects'])}
+    cached_rows = cached_rows or {}
+    warnings.extend(deepcopy(list(cached_warnings)))
+    reused = []
     for obj in objects_in_support_order(program['objects']):
         index=indexes[obj['id']]
+        if obj['id'] in cached_rows:
+            row = deepcopy(cached_rows[obj['id']])
+            row['path'] = f'/objects/{index}'
+            rows.append(row);by_id[obj['id']]=row
+            reused.append(obj['id'])
+            continue
         row={'object_id':obj['id'],'path':f'/objects/{index}','kind':obj['kind'],'support':obj['support'],
              'base_z':obj['base_z'],'requested_size_m':list(obj['size']),'actual_size_m':list(obj['size'])}
         if obj['kind'] in {'mesh','generated'}:
             row['actual_size_m']=None
-            mesh=load(obj['asset_id']) if obj.get('asset_id') else {'preview_error':'asset not generated yet'}
+            mesh = ({} if mesh_fit_loader else load(obj['asset_id'])) if obj.get('asset_id') else {'preview_error': 'asset not generated yet'}
             if 'preview_error' in mesh:row['unavailable']=mesh['preview_error']
             else:
                 try:
@@ -103,7 +114,8 @@ def preview_scene_geometry(program, assets_root=None, mesh_loader=None):
                                'orientation_deg_xyz' in transform)
                     if fit_key not in fits:
                         try:
-                            fits[fit_key] = mesh_fit_preview(mesh, obj['size'], obj.get('mesh_transform'))
+                            fits[fit_key] = (mesh_fit_loader(obj) if mesh_fit_loader else
+                                             mesh_fit_preview(mesh, obj['size'], obj.get('mesh_transform')))
                         except (ValueError, KeyError, TypeError) as error:
                             fits[fit_key] = error
                     if isinstance(fits[fit_key], Exception):
@@ -183,18 +195,18 @@ def preview_scene_geometry(program, assets_root=None, mesh_loader=None):
         if row.get('unavailable') or base is None:warnings.append({'object_id':obj['id'],'code':'preview_incomplete','detail':row.get('unavailable','support height unavailable')})
         rows.append(row);by_id[obj['id']]=row
     return {'schema':'benchforge.geometry_preview/v1','authority':'program/source geometry advice; not simulation GT',
-        'scene_id':program['scene_id'],'objects':sorted(rows,key=lambda row:indexes[row['object_id']]),'warnings':warnings,'mesh_assets_read':len(cache),
+        'scene_id':program['scene_id'],'objects':sorted(rows,key=lambda row:indexes[row['object_id']]),'warnings':warnings,'mesh_assets_read':len(cache), 'reused_objects': reused,
         'limits':['initial geometry only; no settling/contact/occlusion assessment','native object extents follow declared normalization; native internal surfaces are not inferred','semantic upright cannot be derived from bounds','envelope_underfilled is a heuristic, not an acceptance gate'],
         'guidance':GUIDANCE}
 
 
-# 压缩场景几何预览供提示使用，保留完整报告文件的位置。
+# Compress scene geometry previews for prompting, preserving locations of full report files.
 def compact_preview(preview, *, full_report='geometry_preview.json'):
     """Keep prompt size bounded; full preview remains available through evidence."""
     warned={warning['object_id'] for warning in preview['warnings']}
     useful=[row for row in preview['objects'] if row.get('mesh_fit') or row['object_id'] in warned or row.get('unavailable')]
     useful.sort(key=lambda row:row['object_id'] not in warned)
-    # 递归把浮点预览数值保留六位小数，减少响应体积。
+    # Recursively retain six decimal places for floating-point preview values to reduce response size.
     def rounded(value):
         if isinstance(value,float):return round(value,6)
         if isinstance(value,list):return [rounded(v) for v in value]
@@ -222,7 +234,7 @@ def compact_preview(preview, *, full_report='geometry_preview.json'):
         'truncated_objects':len(useful)-len(objects),'guidance':GUIDANCE}
 
 
-# 对初始边界执行保守粗筛，仅报告潜在重叠而不作为碰撞结论。
+# Perform conservative coarse filtering on initial bounds, reporting only potential overlaps without concluding collisions.
 def initial_bounds_overlaps(preview):
     """Conservative broad phase over initial geometry; never a collision verdict."""
     rows = sorted((row for row in preview['objects'] if row.get('initial_world_bounds_m')),
@@ -247,7 +259,7 @@ def initial_bounds_overlaps(preview):
         active.append(right)
 
 
-# 将局部边界按对象偏航和平移转换成世界轴对齐边界。
+# Transform local bounds into world-aligned bounds using object yaw and translation.
 def _initial_bounds(obj, center, lo, hi):
     corners = [_world_xy(obj['xy'], [x, y], obj.get('yaw_deg', 0))
                for x in (lo[0], hi[0]) for y in (lo[1], hi[1])]

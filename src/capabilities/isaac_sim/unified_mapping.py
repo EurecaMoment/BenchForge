@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import math
 
-from capabilities.isaac_sim.unified_requirements import UnsupportedScene, capture_requirement_issues, unified_service_error
+from capabilities.isaac_sim.unified_requirements import (
+    UnsupportedScene, _issue, capture_requirement_issues, unified_service_error,
+)
 from capabilities.scene_authoring.catalog.native import ASSETS
 from capabilities.scene_authoring.geometry.support_graph import objects_in_support_order
 
@@ -18,13 +20,6 @@ DEFAULT_SIMULATION = {'steps': 180, 'dt': 1 / 60, 'gravity': 9.81, 'ground': Fal
                       'capture_every_steps': None, 'capture_target_frames': 24}
 DEFAULT_RENDER = {'fov_degrees': 50.0, 'seed': 0, 'image_size': 768, 'samples_per_pixel': 32}
 PROTOCOL = 'isaacsim_rpc.v1.SimulationService'
-
-
-# 构造带字段路径与对象标识的阻断问题。
-def _issue(path, message, object_id=None):
-    return {'code': 'unsupported_capture_requirement', 'path': path, 'message': message,
-            'basis': 'isaacsim_rpc.v1', 'severity': 'error', 'blocking': True,
-            **({'object_ids': [object_id]} if isinstance(object_id, str) else {})}
 
 
 def _vec(values):
@@ -44,7 +39,7 @@ def _rotate_xy(offset, yaw_deg):
             offset[2]]
 
 
-# 按支撑依赖计算对象声明的世界中心与顶面高度，不读取网格内容。
+# Calculate world centers and top surface heights for object declarations based on support dependencies, without reading mesh content.
 def placements(program):
     by_id = {}
     for obj in objects_in_support_order(program['objects']):
@@ -57,7 +52,7 @@ def placements(program):
     return by_id
 
 
-# 解析对象或部件的显示颜色，仅使用协议能表达的基础色。
+# Parse display colors for objects or parts, using only base colors expressible by the protocol.
 def body_color(program, obj, part=None):
     if isinstance(part, dict) and part.get('color') is not None:
         return [float(value) for value in part['color']]
@@ -90,7 +85,7 @@ def _body(identity, shape, position, yaw, color, *, size=None, radius=None,
     return body
 
 
-# 容器外壳按现有拆分规则生成五块盒壁。
+# Generate five box walls for the container shell according to existing splitting rules.
 def _container_parts(size, color):
     x, y, z = size
     thickness = min(.008, min(size) / 8)
@@ -102,7 +97,7 @@ def _container_parts(size, color):
                 ([x - 2 * thickness, thickness, z - thickness], [0, (y - thickness) / 2, thickness / 2])]]
 
 
-# 把单个对象（或复合对象的部件）转换为一个或多个 BodySpec。
+# Convert a single object (or a component of a composite object) into one or more BodySpecs.
 def _object_bodies(obj, index, row, program, settings, issues):
     identity, kind, yaw = obj['id'], obj['kind'], float(obj.get('yaw_deg', 0))
     path = f'/objects/{index}'
@@ -186,7 +181,7 @@ def _object_bodies(obj, index, row, program, settings, issues):
     return []
 
 
-# 把 SceneProgram 光源映射到 LightingSpec；无法表达的灯型明确拒绝。
+# Map SceneProgram light sources to LightingSpec; explicitly reject light types that cannot be expressed.
 def _lighting(program, issues):
     lights = [light for light in program.get('lights') or [{'kind': 'environment', 'intensity': 1}]
               if light.get('enabled', True)]
@@ -227,7 +222,7 @@ def _lighting(program, issues):
     return lighting or None
 
 
-# 由相机世界位姿重建协议可表达的方位角、仰角、距离和目标点。
+# Reconstruct azimuth, elevation, distance, and target points expressible by the protocol from camera world poses.
 def camera_view(index, camera, issues):
     position = [float(value) for value in camera['position']]
     target = [float(value) for value in camera['target']]
@@ -242,7 +237,7 @@ def camera_view(index, camera, issues):
             'azimuth': azimuth, 'elevation': elevation, 'distance': distance}
 
 
-# 解析 capture_options 与配置，得到固定/自适应采样间隔与显式帧。
+# Parse capture_options and configuration to determine fixed/adaptive sampling intervals and explicit frames.
 def capture_sampling(steps, settings, scope, issues):
     simulation = {**DEFAULT_SIMULATION, **(settings.get('simulation') or {})}
     options = scope.get('capture_frames') or {}
@@ -273,7 +268,7 @@ def capture_sampling(steps, settings, scope, issues):
             'target_frames': int(simulation.get('capture_target_frames', 24))}
 
 
-# 生成完整的仿真计划；任何无法忠实表达的要求汇总后一次性拒绝。
+# Generate complete simulation plans; aggregate and reject all requirements that cannot be faithfully expressed in a single step.
 def simulation_plan(program, settings, scope):
     issues = []
     simulation = {**DEFAULT_SIMULATION, **(settings.get('simulation') or {})}
@@ -316,7 +311,7 @@ def simulation_plan(program, settings, scope):
     render_payload = {'size': size, 'spp': spp,
                       'fov_degrees': float(render.get('fov_degrees', 50))}
     if seed_value is not None:
-        # 配置允许 seed=null（让服务端自动选种子），此时不要写入请求。
+        # Allow seed=null (server auto-selects seed); do not include it in the request when null.
         render_payload['seed'] = int(seed_value)
     return {'bodies': bodies, 'entities': entities, 'views': views, 'steps': steps, 'dt': dt,
             'gravity': float(simulation['gravity']), 'ground': bool(simulation['ground']),
@@ -345,19 +340,39 @@ def simulation_request(plan):
     return {**simulation, 'render': render, 'capture': capture}
 
 
-def snapshot_settings(program, settings):
+def snapshot_settings(program, settings, *, default_size=1024, default_spp=256):
     from service_access.configuration import isaac_unified_settings
     resolved = isaac_unified_settings(settings)
     environment = program.get('render_environment') or {}
-    resolved['render'] = {'image_size': resolved.get('image_size', 1024),
-                          'samples_per_pixel': max(resolved.get('samples_per_pixel', 256),
+    resolved['render'] = {'image_size': resolved.get('image_size', default_size),
+                          'samples_per_pixel': max(resolved.get('samples_per_pixel', default_spp),
                                                    environment.get('samples_per_pixel', 0))}
     return resolved
 
 
 def select_snapshot_plan(program, settings, scope, health, *, assets_root=None, preview=False):
     """Return a faithful snapshot plan or select the advertised persistent scene service."""
-    config = snapshot_settings(program, settings)
+    if scope.get('resolution_policy') == 'adaptive':
+        from capabilities.capture.capture_scope import ADAPTIVE_RENDER_SIZES, adaptive_view_samples
+
+        selected = scope['view_indices']
+        overrides = scope.get('view_resolutions', {})
+        possible_sizes = [max(overrides.get(str(index), ADAPTIVE_RENDER_SIZES[0]),
+                              ADAPTIVE_RENDER_SIZES[-1] if program['cameras'][index].get('required_object_ids')
+                              else ADAPTIVE_RENDER_SIZES[0]) for index in selected]
+        for field, limit, requested in (
+                ('image_size', health.max_image_size, max(possible_sizes, default=0)),
+                ('samples_per_pixel', health.max_samples_per_pixel, max(adaptive_view_samples(scope).values(), default=0))):
+            if limit and requested > limit:
+                raise unified_service_error(
+                    f'{health.engine} {field} limit is {limit}, adaptive capture requires up to {requested}',
+                    path='/capture_options/resolution_policy')
+        return None
+    if health.render_backend == 'tianshu' and not preview:
+        config = snapshot_settings(program, settings, default_size=health.max_image_size,
+                                   default_spp=health.max_samples_per_pixel)
+    else:
+        config = snapshot_settings(program, settings)
     views = scope['view_indices']
     capabilities = set(health.capabilities)
     limits = [('image_size', health.max_image_size), ('samples_per_pixel', health.max_samples_per_pixel)]
@@ -367,10 +382,19 @@ def select_snapshot_plan(program, settings, scope, health, *, assets_root=None, 
                                         path='/render/' + field)
     renderer = (program.get('render_environment') or {}).get('renderer')
     if views and renderer:
-        actual = 'RaytracedLighting' if health.native_rtx else 'PathTracing'
+        if health.render_backend == 'tianshu':
+            actual = 'PathTracing' if health.renderer == 'COREX path tracing' else 'CorexDirectLighting'
+        else:
+            actual = 'RaytracedLighting' if health.native_rtx else 'PathTracing'
         if actual != renderer:
             raise unified_service_error(f'{health.engine} provides {actual}; scene requires {renderer}',
                                         path='/render_environment/renderer')
+    if (scope.get('view_render_modes') or health.render_backend == 'tianshu'
+            and 'hybrid_render_ready' in capabilities and views and not scope.get('capture_frames') and not renderer):
+        return None
+    if ('frozen_authored_views' in capabilities and 'native_operations' in capabilities
+            and len(views) > 1 and not scope.get('capture_frames')):
+        return None
     issues = capture_requirement_issues(program, settings=config)
     source_materials = {}
     for index, obj in enumerate(program['objects']):
@@ -379,6 +403,9 @@ def select_snapshot_plan(program, settings, scope, health, *, assets_root=None, 
             directory = assets_root / asset
             # Registered NPZ can carry vertex channels, but cannot transport GLB/UV materials.
             rich = (directory / 'asset.glb').is_file()
+            if not rich and (directory / 'asset.json').is_file():
+                record = json.loads((directory / 'asset.json').read_text(encoding='utf-8'))
+                rich = bool(record.get('appearance', {}).get('transport', {}).get('texture_slots'))
             if not rich and asset in config.get('mesh_assets', {}) and (directory / 'mesh.json').is_file():
                 source = json.loads((directory / 'mesh.json').read_text(encoding='utf-8'))
                 rich = any(source.get(key) for key in ('materials', 'material_textures', 'texcoords',

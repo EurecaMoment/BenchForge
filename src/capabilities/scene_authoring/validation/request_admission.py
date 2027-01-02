@@ -8,7 +8,7 @@ from capabilities.scene_authoring.validation.policy import (
 )
 
 
-# 在创建、采集和修订等入口按各意图执行生产策略准入检查。
+# Execute production policy admission checks at entry points such as creation, collection, and revision according to intent.
 def check_request(root, route, arguments):
     intents = arguments.get("intents", []) if route == "/start" else [arguments]
     if route == "/start" and not intents:
@@ -32,6 +32,9 @@ def check_request(root, route, arguments):
 
         if arguments.get("feedback") not in (None, ""):
             raise ValueError("Scene design changes require capture/refine, not review retries")
+        if arguments.get("capture_mode") == "review_only":
+            # The lifecycle validates the exact retained revision and authorized plan correction.
+            return
         directory = capture_retry_directory(root, arguments.get("task_id"))
         admit_program(
             root,

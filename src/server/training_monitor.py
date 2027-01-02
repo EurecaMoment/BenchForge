@@ -9,16 +9,16 @@ from storage.training_runs import guide
 from storage.training_runs import snapshot
 
 
-# 启动训练监控 HTTP 服务，提供状态、指导接口及内置监控页面资源。
+# Start the training monitoring HTTP service, providing status, guidance interfaces, and built-in monitoring page resources.
 def serve(run,host='127.0.0.1',port=8767):
     class Handler(BaseHTTPRequestHandler):
-        # 仅接受训练指导接口，将 JSON 设置合并到运行指导并返回更新结果。
+        # Accept only training guidance interfaces, merging JSON settings into run guidance and returning the updated result.
         def do_POST(self):
             if urlparse(self.path).path!='/api/guidance':self.send_error(404);return
             settings=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             body=json.dumps(guide(run,settings)).encode();self.send_response(200)
             self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
-        # 返回训练事件状态或固定的内置监控页面资源，其他路径返回未找到。
+        # Return training event status or fixed built-in monitoring page resources; return not found for other paths.
         def do_GET(self):
             route=urlparse(self.path).path
             if route=='/api/state':body=json.dumps(snapshot(run),ensure_ascii=False).encode();mime='application/json'
@@ -28,12 +28,12 @@ def serve(run,host='127.0.0.1',port=8767):
                 body = files('ui').joinpath('training_monitor', name).read_bytes()
             else:self.send_error(404);return
             self.send_response(200);self.send_header('Content-Type',mime+'; charset=utf-8');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
-        # 抑制默认 HTTP 访问日志，避免监控轮询产生重复终端输出。
+        # Suppress default HTTP access logs to avoid duplicate terminal output from monitoring polls.
         def log_message(self,*args):pass
     ThreadingHTTPServer((host,port),Handler).serve_forever()
 
 
-# 按需保存调用方指导设置，再返回当前训练事件快照。
+# Save caller guidance settings on demand, then return the current training event snapshot.
 def monitor(args,directory,config=None):
     if args.get('guidance') is not None:guide(args['run'],args['guidance'])
     return snapshot(args['run'])

@@ -12,7 +12,16 @@ from pipelines.benchmark.execution.documents import RunDocuments
 
 
 class PipelineDocumentsTests(TestCase):
-    # 验证受管理运行不把可变文件状态副本导入为数据库权威状态。
+    def test_unmanaged_projection_hydrates_immutable_steps_after_restart(self):
+        with TemporaryDirectory() as temporary:
+            original = {'state': 'completed', 'steps': {
+                'collection': {'state': 'completed', 'result': {'proof': ['preserved'] * 10}}}}
+            documents = RunDocuments(temporary)
+            documents.save('state.json', original)
+            self.assertEqual(RunDocuments(temporary).load('state.json'), original)
+            self.assertEqual(len(list((Path(temporary) / '.step-receipts').glob('*.json'))), 1)
+
+    # Verify that managed runs do not import mutable file state copies as the authoritative database state.
     def test_managed_run_never_imports_mutable_state_projection(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -22,7 +31,7 @@ class PipelineDocumentsTests(TestCase):
                     patch('pipelines.benchmark.execution.documents.read_document', return_value=None):
                 self.assertIsNone(RunDocuments(root).load('state.json'))
 
-    # 验证数据库文档先提交，再更新文件副本，且后续写入使用正确版本。
+    # Verify that the database document is committed first, then the file copy is updated, and subsequent writes use the correct version.
     @skipUnless(os.name == 'posix', 'Scoped projection writes require Linux descriptors')
     def test_database_commit_precedes_projection_and_tracks_revision(self):
         with TemporaryDirectory() as tmp:

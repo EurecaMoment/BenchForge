@@ -4,22 +4,22 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-import re
 import shutil
 
 import numpy as np
 from PIL import Image
 
+from storage.capture_arrays import load_capture_array, save_capture_array
 from capabilities.capture.quality import assess_view
 from storage.files import write_json
 
 
-# 兼容字典与 protobuf 消息的字段读取。
+# Support field reading compatible with both dictionaries and protobuf messages.
 def _get(value, name, default=None):
     return value.get(name, default) if isinstance(value, dict) else getattr(value, name, default)
 
 
-# 按句柄、绝对路径后缀或名称唯一定位下载产物，歧义即报错。
+# Locate download artifacts uniquely by handle, absolute path suffix, or name, raising errors on ambiguity.
 def resolve_artifact(reference, files):
     """Resolve one downloaded file without trusting a server absolute path."""
     if not isinstance(reference, str) or not reference:
@@ -28,8 +28,8 @@ def resolve_artifact(reference, files):
         matches = [item for item in files if item['artifact_id'] == reference.removeprefix('artifact://')]
     else:
         normalized = reference.replace('\\', '/').rstrip('/')
-        # 相对路径是唯一标识：服务端绝对路径以它结尾时优先精确命中，
-        # 避免每帧同名的 render.png/depth_m.npy 被 basename 匹配放大成歧义。
+        # Relative paths are the sole identifier: server-side absolute paths ending with them take precedence for exact matches.
+        # Avoid ambiguity amplification caused by basename matching of identically named render.png/depth_m.npy files across frames.
         matches = [item for item in files if normalized == item['relative_path']
                    or normalized.endswith('/' + item['relative_path'].lstrip('/'))]
         if not matches:
@@ -45,7 +45,7 @@ def resolve_artifact(reference, files):
     return Path(matches[0]['source_path'])
 
 
-# 提取标签名，兼容 id -> "name" 与 id -> {"class": "name"} 两种服务端结构。
+# Extract label names, supporting both server structures: id -> "name" and id -> {"class": "name"}.
 def _label_name(value):
     if isinstance(value, dict):
         return str(value.get('class') or value.get('label')
@@ -53,7 +53,7 @@ def _label_name(value):
     return value if isinstance(value, str) else str(value)
 
 
-# 把服务端语义标签的常见结构规范化，兼容旧 classes/instances 与扁平映射。
+# Normalize common structures of server-side semantic labels, ensuring compatibility with legacy classes/instances and flat mappings.
 def _labels(labels):
     if not isinstance(labels, dict):
         return {}, {}, None, None
@@ -79,13 +79,7 @@ def _labels(labels):
     return classes, normalized, depth, labels.get('backend')
 
 
-# 用标签名分段匹配对象或刚体标识，避免相近名称互相吞并。
-def _label_matches(value, tokens):
-    parts = set(re.split(r'[/_.:#\s]+', str(value)))
-    return any(token and (token == str(value) or token in parts) for token in tokens)
-
-
-# 由世界位置、目标和上方向构造列向量约定下的相机世界矩阵。
+# Construct camera world matrices under column-vector conventions from world position, target, and up vector.
 def _camera_matrix(camera):
     position = np.asarray(camera['position'], dtype=float)
     target = np.asarray(camera['target'], dtype=float)
@@ -105,7 +99,7 @@ def _camera_matrix(camera):
     return matrix
 
 
-# 四元数转列向量约定的世界变换矩阵。
+# World transformation matrix using quaternion-to-column-vector convention.
 def _quaternion_matrix(values):
     if len(values) < 7:
         raise ValueError('Body pose needs seven values')
@@ -123,7 +117,7 @@ def _quaternion_matrix(values):
     return matrix
 
 
-# 把最终刚体位姿写回声明的实体几何，报告仿真后的中心与包围盒。
+# Write final rigid body poses back to declared entity geometry, reporting post-simulation centers and bounding boxes.
 def entities_from_job(program, job, plan):
     poses = {_get(body, 'id'): _get(body, 'pose_xyzw') for body in _get(job, 'bodies', [])}
     body_extents = {}
@@ -145,7 +139,7 @@ def entities_from_job(program, job, plan):
             if pose is None:
                 raise ValueError('Isaac Sim job omitted the final pose for ' + body_id)
             matrix = _quaternion_matrix(pose)
-            # 复合体的每个 part 有自己的尺寸；只有单刚体实体才用实体包络。
+            # Each part of a composite has its own dimensions; only single rigid-body entities use the entity envelope.
             size = body_extents.get(body_id)
             if size is None:
                 size = np.asarray(entity['size'], dtype=float)
@@ -182,7 +176,7 @@ def entities_from_job(program, job, plan):
     return entities
 
 
-# 汇总最终刚体线速度和角速度，以显式阈值报告稳定状态及仿真时刻。
+# Aggregate final rigid body linear and angular velocities, reporting stable states and simulation timestamps via explicit thresholds.
 def physics_summary(job, steps, dt, plan=None):
     bodies = _get(job, 'bodies', [])
     speeds = [math.sqrt(sum(float(value) ** 2 for value in list(_get(body, 'velocity', []))[:3]))
@@ -203,9 +197,9 @@ def physics_summary(job, steps, dt, plan=None):
             'basis': 'isaacsim_rpc.v1 final BodyState velocities after simulation'}
 
 
-# 读取 .npy 或单数组 .npz，保留服务端数组的原始数据类型。
+# Read .npy or single-array .npz files, preserving the original data types of server-side arrays.
 def _load_array(path):
-    loaded = np.load(path, allow_pickle=False)
+    loaded = load_capture_array(path)
     if hasattr(loaded, 'files'):
         if len(loaded.files) != 1:
             raise ValueError('Isaac Sim annotation archive must contain one array')
@@ -213,7 +207,28 @@ def _load_array(path):
     return np.asarray(loaded)
 
 
-# 逐帧保存 RGB、深度和语义数组，并生成与下游一致的 evidence 帧记录。
+
+def instance_annotations(frame, files):
+    labels = json.loads(resolve_artifact(frame['instance_labels'], files).read_text())
+    paths = {str(key): str(row.get('prim_path') if isinstance(row, dict) else row)
+             for key, row in labels['idToLabels'].items()}
+    instance = _load_array(resolve_artifact(frame['instance_ids'], files))
+    return instance, paths
+
+
+def snapshot_depth(frame, files, labels, view_id, step):
+    depth_convention = _labels(labels)[2]
+    if not depth_convention and frame.get('annotations'):
+        observation = json.loads(resolve_artifact(frame['annotations'], files).read_text())
+        if observation['view_id'] != view_id or observation['frame'] != step:
+            raise ValueError('Depth annotation belongs to a different view or frame')
+        depth_convention = observation['depth_convention']
+    if not depth_convention:
+        raise ValueError('Snapshot depth annotation omitted its measurement convention')
+    return _load_array(resolve_artifact(frame['depth_m'], files)), depth_convention
+
+
+# Save RGB, depth, and semantic arrays per frame, generating evidence frame records consistent with downstream consumers.
 def frame_evidence(frame, files, camera_index, camera, program, plan, output, *,
                    canonical, physics_tick, dt, job=None, render=None):
     output = Path(output)
@@ -222,32 +237,21 @@ def frame_evidence(frame, files, camera_index, camera, program, plan, output, *,
                 else f'process_view_{camera_index}_step_{step:06d}')
     prefix = output / frame_id
     image = resolve_artifact(_get(frame, 'image'), files)
-    depth_file = resolve_artifact(_get(frame, 'depth_m'), files)
     semantic_file = resolve_artifact(_get(frame, 'semantic_ids'), files)
     labels_file = resolve_artifact(_get(frame, 'semantic_labels'), files)
     labels = json.loads(labels_file.read_text())
-    classes, _, depth_convention, backend = _labels(labels)
-    if not depth_convention and frame.get('annotations'):
-        observation = json.loads(resolve_artifact(frame['annotations'], files).read_text())
-        if observation['view_id'] != f'view_{camera_index}' or observation['frame'] != step:
-            raise ValueError('Depth annotation belongs to a different view or frame')
-        depth_convention = observation['depth_convention']
-    if not depth_convention:
-        raise ValueError('Snapshot depth annotation omitted its measurement convention')
-    instance_data = json.loads(resolve_artifact(frame['instance_labels'], files).read_text())
-    instances = {str(k): str(v.get('prim_path') if isinstance(v, dict) else v)
-                 for k, v in instance_data['idToLabels'].items()}
-    instance = _load_array(resolve_artifact(frame['instance_ids'], files))
+    classes, _, _, backend = _labels(labels)
+    depth, depth_convention = snapshot_depth(frame, files, labels, f'view_{camera_index}', step)
+    instance, instances = instance_annotations(frame, files)
     calibration = json.loads(resolve_artifact(frame['camera'], files).read_text())
     if calibration['id'] != f'view_{camera_index}' or calibration['frame'] != step:
         raise ValueError('Camera calibration belongs to a different view or frame')
-    depth = _load_array(depth_file)
     semantic = _load_array(semantic_file)
     if semantic.shape != depth.shape or instance.shape != depth.shape:
         raise ValueError('Isaac Sim depth and semantic arrays disagree')
-    np.save(str(prefix) + '_depth.npy', depth, allow_pickle=False)
-    np.save(str(prefix) + '_semantic.npy', semantic, allow_pickle=False)
-    np.save(str(prefix) + '_instance.npy', instance, allow_pickle=False)
+    save_capture_array(str(prefix) + '_depth.npy', depth)
+    save_capture_array(str(prefix) + '_semantic.npy', semantic)
+    save_capture_array(str(prefix) + '_instance.npy', instance)
     shutil.copyfile(image, str(prefix) + '.png')
     height, width = semantic.shape
     with Image.open(image) as opened:
@@ -277,7 +281,7 @@ def frame_evidence(frame, files, camera_index, camera, program, plan, output, *,
     matrix = np.asarray(calibration['usd_camera_to_world'], dtype=float)
     if matrix.shape != (4, 4) or calibration['width'] != width or calibration['height'] != height:
         raise ValueError('Camera calibration does not match captured dimensions')
-    quality = assess_view(rgb, depth, objects)
+    quality = assess_view(rgb, depth, objects, photometry=frame.get('photometry'))
     render = render or {}
     native_rtx = bool(job.native_rtx)
     render_settings = {'resolution': [width, height], 'native_rtx': native_rtx,

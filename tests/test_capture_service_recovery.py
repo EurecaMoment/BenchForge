@@ -1,4 +1,4 @@
-"""服务合同失败保留归属并实时重查，禁止消耗场景几何修复次数。"""
+"""Service contract failures retain attribution and trigger real-time rechecks, prohibiting consumption of scenario geometry repair attempts."""
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -15,13 +15,13 @@ from pipelines.scene_production.scheduler import coordinate
 from pipelines.scene_production.service_failures import (
     ANNOTATION_BINDING_DEFECT, SERVICE_OWNER, SERVICE_STAGE, capture_service_defect,
     is_execution_diagnosis, is_remote_job_failure,
-    is_service_failure, stage_failure,
+    is_service_failure, stage_failure, ServiceRecoveryPending,
 )
 from service_access.scene_service import ScenePreflightRejected
 
 
 def service_issue():
-    """构造超过通用错误摘要长度的结构化问题，验证详情不会被截断。"""
+    """Construct structured issues exceeding generic error summary length to verify that details are not truncated."""
     return {'code': 'service_contract_mismatch', 'path': '/objects/robot',
             'message': 'schema mismatch ' * 120, 'repair_owner': SERVICE_OWNER,
             'retry_unchanged': False, 'severity': 'error', 'blocking': True,
@@ -30,7 +30,7 @@ def service_issue():
 
 class CaptureServiceRecoveryTests(unittest.TestCase):
     def setUp(self):
-        """为原始程序与冻结采集准备隔离目录，不访问网络或数据库。"""
+        """Prepare isolated directories for raw programs and frozen collections, without accessing network or database."""
         self.temporary = TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
@@ -46,11 +46,11 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
                      'failure': stage_failure(self.error, 'capture')}
 
     def directory(self, task_id, revision):
-        """让生命周期在同一隔离目录读取原程序与冻结回执。"""
+        """Allow the lifecycle to read the original program and frozen receipts from the same isolated directory."""
         return self.root
 
     def test_scheduler_persists_complete_service_issues(self):
-        """经过真实调度异常分支后，所有问题与归属仍完整持久化。"""
+        """After traversing real scheduling exception branches, all issues and attributions remain fully persisted."""
         stop, store = Event(), Mock()
         pending = {**self.task, 'run_id': 'run', 'state': 'READY'}
         store.all_work.return_value = [pending]
@@ -70,7 +70,7 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         self.assertGreater(len(failure['issues'][0]['message']), 1000)
 
     def test_legacy_execution_error_strings_keep_transport_semantics(self):
-        """旧失败字符串即使提到服务错配，也不能自动升级为结构化服务阻断。"""
+        """Legacy failure strings mentioning service mismatches cannot be automatically upgraded to structured service blocks."""
         failure = stage_failure(OSError('service_contract_mismatch'), 'capture')
         self.assertEqual(failure['stage'], 'capture_execution')
         self.assertFalse(is_service_failure(failure))
@@ -83,7 +83,7 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         self.assertEqual(unit['capture_recovery_mode'], 'resume')
 
     def test_retry_rechecks_exact_scope_and_recovers_after_service_restoration(self):
-        """同一场景仍不兼容时不能重试，服务恢复后实时检查通过即可恢复。"""
+        """Do not retry if the same scenario remains incompatible; resume once real-time checks pass after service recovery."""
         original = deepcopy(self.task)
         with (patch('pipelines.scene_production.lifecycle.policy_for', return_value={}),
               patch('pipelines.scene_production.service_failures.current_capture_settings',
@@ -101,7 +101,7 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         self.assertFalse(live.call_args.kwargs['scope']['scene_export_requested'])
 
     def test_service_recovery_keeps_production_admission(self):
-        """生产服务恢复仍需重新静态准入，不绕过原有生产约束。"""
+        """Production service recovery still requires re-static admission, bypassing no original production constraints."""
         with (patch('pipelines.scene_production.lifecycle.policy_for', return_value={'enabled': True}),
               patch('pipelines.scene_production.lifecycle.verify_capture_service_recovery', return_value=False),
               patch('capabilities.scene_authoring.contracts.scene_design.capture_retry_directory', return_value=self.root),
@@ -111,7 +111,7 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         self.assertEqual(unit['phase'], 'capture')
 
     def test_changed_service_configuration_starts_a_new_frozen_attempt(self):
-        """配置已修复时开启新尝试，保留旧冻结输入及原场景不变。"""
+        """Start a new attempt when configuration is fixed, preserving old frozen inputs and the original scenario."""
         frozen_path = self.root / 'isaac_sim/attempt_0/capture.json'
         original = frozen_path.read_bytes()
         with (patch('pipelines.scene_production.lifecycle.policy_for', return_value={}),
@@ -124,14 +124,14 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         self.assertEqual(frozen_path.read_bytes(), original)
 
     def test_service_failure_cannot_be_routed_to_scene_feedback(self):
-        """服务故障不接受以场景反馈重新规划来规避核对。"""
+        """Service failures do not accept re-planning via scenario feedback to avoid verification."""
         with patch('pipelines.scene_production.lifecycle.verify_capture_service_recovery') as live:
             with self.assertRaisesRegex(ValueError, 'scene repair feedback'):
                 SceneLifecycle(self.root).retry(self.task, 'remove physics', 'auto', self.directory)
         live.assert_not_called()
 
     def test_http_preflight_failure_keeps_structured_ownership(self):
-        """HTTP 准入异常也保留完整归属，供修复批次判断服务等待。"""
+        """HTTP admission exceptions also retain full attribution, allowing repair batches to determine service waits."""
         error = ScenePreflightRejected({'issues': [service_issue()]})
         failure = stage_failure(error, 'capture')
         self.assertTrue(is_service_failure(error))
@@ -244,10 +244,66 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         self.assertTrue(is_execution_diagnosis(stage_failure(error, 'capture')))
         self.assertFalse(is_service_failure(RuntimeError("Module 'mitsuba' has no attribute 'ShapePtr'")))
 
-    def test_annotation_recovery_needs_verified_job_even_when_live_schema_is_available(self):
+    def test_annotation_recovery_retains_missing_frozen_input_for_service_restoration(self):
         task, job = self.annotation_recovery_fixture(marker=False)
-        with self.assertRaisesRegex(ValueError, 'service_recovery.json'):
+        original = deepcopy(task)
+        with self.assertRaisesRegex(ServiceRecoveryPending, 'request.json') as pending:
             self.retry_annotation_fixture(task, job)
+        self.assertEqual(pending.exception.code, 'NATIVE_RECOVERY_INPUT_MISSING')
+        self.assertEqual(task, original)
+        self.assertFalse((self.root / 'isaac_sim/service_recovery/verified_receipt.json').exists())
+
+    def test_annotation_recovery_probes_original_request_without_a_manual_marker(self):
+        task, job = self.annotation_recovery_fixture(marker=False)
+        path = self.root / 'isaac_sim/attempt_0/jobs/views-0/request.json'
+        payload = {'extension': {'operation': 'scene.capture', 'arguments': {
+            'session_id': 'studio', 'cameras': ['/World/Camera'], 'size': 128,
+            'spp': 8, 'annotations': True}}}
+        path.write_text(json.dumps({'endpoint': 'fixture:50051',
+                                    'request_id': 'request-failed', 'payload': payload}))
+        with (patch('capabilities.isaac_sim.recovery_probe.DurableTasks') as tasks,
+              patch('capabilities.isaac_sim.recovery_probe.document', side_effect=lambda value: value)):
+            tasks.return_value.submit.return_value = {**job, 'request_id': 'probe-request'}
+            unit = self.retry_annotation_fixture(task, job)
+        self.assertEqual(unit['capture_generation'], 1)
+        tasks.return_value.submit.assert_called_once_with('attempt-0', payload, placement=None)
+        proof = json.loads((self.root / 'isaac_sim/service_recovery/verified_receipt.json').read_text())
+        self.assertEqual(proof['failed_job_id'], 'failed-annotation')
+        self.assertEqual(proof['verified_job']['job_id'], job['job_id'])
+        self.assertFalse((self.root / 'isaac_sim/service_recovery.json').exists())
+
+    def test_missing_export_request_returns_a_service_wait_with_original_identity(self):
+        task, job = self.annotation_recovery_fixture()
+        base = self.root / 'isaac_sim/attempt_0/jobs'
+        (base / 'views-0').rename(base / 'export')
+        failed = task['failure']['remote_job_failure']
+        failed['operation'] = 'extension.scene.export'
+        (base / 'export/receipt.json').write_text(json.dumps(failed))
+        job.update(operation=failed['operation'], result={
+            'scene': 'artifact://usd', 'package': 'artifact://usdz', 'session_id': 'studio'},
+            artifacts=[{'artifact_id': 'usd'}, {'artifact_id': 'usdz'}])
+        with self.assertRaisesRegex(ServiceRecoveryPending, 'original request') as pending:
+            self.retry_annotation_fixture(task, job)
+        self.assertEqual(pending.exception.code, 'NATIVE_RECOVERY_INPUT_MISSING')
+        self.assertEqual(task['failure']['remote_job_failure']['job_id'], 'failed-annotation')
+
+    def test_recovery_probe_rejects_changed_endpoint_or_request_before_submission(self):
+        from capabilities.isaac_sim.recovery_probe import probe_failed_capture
+
+        task, _ = self.annotation_recovery_fixture(marker=False)
+        receipt = self.root / 'isaac_sim/attempt_0/jobs/views-0/receipt.json'
+        file = receipt.parent / 'request.json'
+        frozen = {'endpoint': 'fixture:50051', 'request_id': 'request-failed',
+                  'payload': {'extension': {'operation': 'scene.capture',
+                                           'arguments': {'session_id': 'studio'}}}}
+        with patch('capabilities.isaac_sim.recovery_probe.DurableTasks') as tasks:
+            for changed in ({'endpoint': 'other:50051'}, {'request_id': 'different'},
+                            {'payload': None}, {'payload': {'extension': {'arguments': []}}}):
+                with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, 'original service-owned'):
+                    file.write_text(json.dumps({**frozen, **changed}))
+                    probe_failed_capture(Mock(endpoint='fixture:50051'), self.root,
+                                         receipt, 'failed-annotation')
+            tasks.assert_not_called()
 
     def test_annotated_recovery_restarts_same_revision_and_retains_old_receipt(self):
         task, job = self.annotation_recovery_fixture()
@@ -269,12 +325,12 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         task, job = self.annotation_recovery_fixture()
         marker = self.root / 'isaac_sim/service_recovery.json'
         original = json.loads(marker.read_text())
-        for changed, message in (({'failed_job_id': 'other'}, 'this failed native job'),
-                                 ({'endpoint': 'other:50051'}, 'another configured Isaac service')):
-            with self.subTest(changed=changed):
-                marker.write_text(json.dumps({**original, **changed}))
-                with self.assertRaisesRegex(ValueError, message):
-                    self.retry_annotation_fixture(task, job)
+        marker.write_text(json.dumps({**original, 'failed_job_id': 'other'}))
+        with self.assertRaisesRegex(ServiceRecoveryPending, 'original frozen job inputs'):
+            self.retry_annotation_fixture(task, job)
+        marker.write_text(json.dumps({**original, 'endpoint': 'other:50051'}))
+        with self.assertRaisesRegex(ValueError, 'another configured Isaac service'):
+            self.retry_annotation_fixture(task, job)
 
     def test_annotation_recovery_rejects_old_failed_or_unannotated_success(self):
         task, job = self.annotation_recovery_fixture()
@@ -312,7 +368,7 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
             self.retry_annotation_fixture(task, job, mode='resume')
 
     def test_repair_stops_before_model_on_service_preflight_failure(self):
-        """基线实时预检发现服务错配时不调用模型，也不修改场景。"""
+        """If baseline real-time pre-checks detect service mismatches, do not call the model or modify the scenario."""
         report = {'issues': [service_issue()], 'passed': False}
         row = {'id': 'source', 'name': 'scene', 'source_directory': str(self.root)}
         original = (self.root / 'program.json').read_bytes()
@@ -325,7 +381,7 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         self.assertEqual(rejected.exception.issues, [service_issue()])
 
     def test_waiting_capture_uses_server_recheck_without_spending_repair_attempt(self):
-        """等待采集调用原任务实时恢复，服务未恢复不消耗几何修复次数。"""
+        """Wait for collection calls to resume the original task in real time; do not consume geometry repair attempts if the service is not restored."""
         record = {'state': 'capturing', 'attempt': 1, 'run_id': 'run', 'task_id': 'run.scene'}
         repair.wait_for_service(record, self.task['failure'], 'capturing')
         post = Mock(side_effect=[{'tasks': [{'state': 'FAILED_FINAL'}]}, self.error])
@@ -339,7 +395,7 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         self.assertEqual(post.call_args.args, ('/retry', {'task_id': 'run.scene'}))
 
     def test_waiting_candidate_restores_original_feedback_and_attempt(self):
-        """服务恢复后继续同一候选修复次数，保留服务出现前的几何反馈。"""
+        """Continue the same candidate repair count after service recovery, retaining geometry feedback from before the service outage."""
         original_feedback = {'issues': ['floating object']}
         record = {'state': 'needs_repair', 'attempt': 0, 'pending_repair_attempt': 1,
                   'program_path': str(self.root / 'program.json'), 'failure': original_feedback}
@@ -355,7 +411,7 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         self.assertEqual(record['pending_repair_attempt'], 1)
 
     def run_repair_batch_once(self, record, response, *, expect_repair=False):
-        """驱动一次真实批次循环并保存状态，隔离审核、HTTP 和后续轮询。"""
+        """Drive one real batch loop and save state, isolating audits, HTTP, and subsequent polling."""
         batch = self.root / 'batch'
         repair.save(batch / 'targets.json', [{'id': 'source', 'name': 'scene',
                     'source_directory': str(self.root)}])
@@ -382,7 +438,7 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         return json.loads(status.read_text())
 
     def test_batch_http_admission_failure_waits_instead_of_repairing(self):
-        """批次真实提交分支将 HTTP 服务阻断保存为等待，避免发送给修复模型。"""
+        """The batch real submission branch blocks HTTP service saves as waits, avoiding sending to the repair model."""
         record = {'state': 'planned', 'attempt': 0, 'name': 'scene',
                   'program_path': str(self.root / 'program.json'),
                   'plan_path': str(self.root / 'plan.json'), 'stage_review': {'review_id': 'review'}}
@@ -393,7 +449,7 @@ class CaptureServiceRecoveryTests(unittest.TestCase):
         self.assertEqual(result['failure']['issues'], [service_issue()])
 
     def test_batch_terminal_capture_failure_waits_instead_of_repairing(self):
-        """批次读取真实失败任务分支后保留合同归属，不计为场景缺陷。"""
+        """Preserve contract attribution after reading the real failed task branch in batch mode; do not count as a scene defect."""
         record = {'state': 'capturing', 'attempt': 1, 'name': 'scene',
                   'run_id': 'run', 'task_id': 'run.scene'}
         task = {**self.task, 'state': 'FAILED_FINAL'}

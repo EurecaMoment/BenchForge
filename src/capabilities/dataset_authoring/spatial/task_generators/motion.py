@@ -8,10 +8,11 @@ from capabilities.dataset_authoring.spatial.task_generators.geometry import resu
 from capabilities.dataset_authoring.spatial.task_generators.geometry import distance
 
 
-# 构造任务所需的时序观察或变换视图，并保留跨视图对象对应关系。
+# Construct temporal observations or transformed views required for tasks, preserving cross-view object correspondences.
 def observed_scenes(scene,nid):
     if nid=='N09':
-        rng=random.Random(scene['seed']+19);permutation=list(range(len(scene['objects'])));rng.shuffle(permutation)
+        view_seed = scene.get('view_seed', scene['seed'])
+        rng=random.Random(view_seed+19);permutation=list(range(len(scene['objects'])));rng.shuffle(permutation)
         second=deepcopy(scene);second['objects']=[]
         angle=rng.choice([90,180,270]);removed=set(rng.sample(permutation,rng.randrange(3)))
         permutation=[i for i in permutation if i not in removed or i==0]
@@ -19,7 +20,7 @@ def observed_scenes(scene,nid):
             obj=deepcopy(scene['objects'][original]);obj['id']=f'object_{local}'
             obj['position']=[x+5 for x in rotate([v-5 for v in obj['position']],angle)];obj['heading']=(obj['heading']+angle)%360
             second['objects'].append(obj)
-        for extra in range(scene['seed']%2):
+        for extra in range(view_seed%2):
             obj=deepcopy(scene['objects'][0]);obj.update(id=f'object_{len(second["objects"])}',color='black',shape='diamond',position=[8.8,8.8])
             second['objects'].append(obj)
         return [scene,second],{f'object_{original}':f'object_{local}' for local,original in enumerate(permutation)}
@@ -43,7 +44,7 @@ def observed_scenes(scene,nid):
     return frames,None
 
 
-# 依据私有运动轨迹和相机位姿计算运动类任务的题面与答案。
+# Compute question and answer for motion tasks based on private motion trajectories and camera poses.
 def task(scene,nid,op):
     m=scene['motion'];positions=m['positions'];times=m['times'];delta=[positions[-1][i]-positions[0][i] for i in range(2)]
     velocities=[[(b[j]-a[j])/(times[i+1]-times[i]) for j in range(2)] for i,(a,b) in enumerate(zip(positions,positions[1:]))]
@@ -79,9 +80,11 @@ def task(scene,nid,op):
           'motion_sequence':('Give target displacement vectors between each consecutive pair.',[[b[i]-a[i] for i in range(2)] for a,b in zip(positions,positions[1:])])}
     elif nid=='N14':
         ds=[distance(p,[5,5]) for p in positions];cross=sum((a[0]-5)*(b[1]-5)-(a[1]-5)*(b[0]-5) for a,b in zip(positions,positions[1:]))
-        reverse=any(sum(a*b for a,b in zip(u,v))<0 for u,v in zip(velocities,velocities[1:]));stopped=any(s<.01 for s in speeds)
+        displacements = [[b[i]-a[i] for i in range(2)] for a,b in zip(positions,positions[1:]) if a != b]
+        reverse = any(sum(a*b for a,b in zip(u,v)) < 0 for u,v in zip(displacements,displacements[1:]))
+        stopped = any(s < .01 for s in speeds)
         event='stationary' if path<.01 else 'reverse' if reverse else 'stop_start' if stopped else 'approach' if ds[-1]<ds[0] else 'depart'
-        values={'event':('Classify the sequence: stationary if path<.01; else reverse if consecutive displacements oppose; else stop_start if any segment speed<.01; else approach/depart relative to (5,5).',event),
+        values={'event':('Classify the sequence: stationary if path<.01; else reverse if consecutive nonzero displacements have a negative dot product; else stop_start if any segment speed<.01; else approach/depart relative to (5,5).',event),
           'approach':('Does distance to (5,5) decrease from first to last frame?',ds[-1]<ds[0]),
           'depart':('Does distance to (5,5) increase from first to last frame?',ds[-1]>ds[0]),
           'clockwise':('Is summed signed cross product around (5,5) positive? This is clockwise circulation in image axes.',cross>0),
@@ -111,7 +114,7 @@ def task(scene,nid,op):
           'event_after':('Recall the position immediately after marked_event_time.',positions[event_index+1])}
     elif nid=='N09':
         frames,matches=observed_scenes(scene,nid);target='object_0';local=matches[target];b=next(o for o in frames[1]['objects'] if o['id']==local)
-        inputs={'view_A_target':target,'labels':'Numeric labels are independent within each view. Match by visible shape and color; no shared entity labels.'}
+        inputs={'target_in_A':target,'labels':'Numeric labels are independent within each view. Match by visible shape and color; no shared entity labels.'}
         values={'target_match':('Which B-local ID is the A target?',local),
           'all_matches':('Give {A-local ID: B-local ID} for every object.',matches),
           'unmatched_a':('List A-local IDs that have no corresponding B object.',sorted(o['id'] for o in scene['objects'] if o['id'] not in matches)),

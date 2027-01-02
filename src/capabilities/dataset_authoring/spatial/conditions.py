@@ -1,10 +1,12 @@
 """Matched controls use the same world and final goal, with explicit assistance."""
 from copy import deepcopy
-from capabilities.dataset_authoring.spatial.scenes import rotate
+CONDITIONS = ("natural", "supplied_intermediate", "isolated")
 
 
-# 在保持源世界和最终目标一致的前提下构造自然、提供中间结果或隔离能力条件。
+# Construct natural conditions that provide intermediate results or isolate capabilities, while maintaining consistency between the source world and the final goal.
 def apply_condition(public, authority, condition):
+    if condition not in CONDITIONS:
+        raise ValueError(f"Unknown spatial observation condition: {condition!r}")
     public=deepcopy(public);authority=deepcopy(authority)
     public['condition']=condition
     nid=public['capabilities'][0];query=public['template_id'].split('.')[1]
@@ -20,19 +22,22 @@ def apply_condition(public, authority, condition):
         elif condition=='isolated':
             public['question']='Predict the position at time t in frame A. Return JSON.'
             authority['answer']=future;public['capabilities']=['N19']
-    elif nid=='N23' and query=='route':
-        public['course']='MAP';public['capabilities']=['N17','N16','N23']
-        g=scene['graph']
-        if condition=='natural':
-            inputs.pop('map',None)
-            inputs['visits']=[{'node':n,'outgoing':[{'to':e['b'] if e['a']==n else e['a'],**{k:e[k] for k in ['cost','width','open']}}
-                for e in g['edges'] if e['a']==n or not g['directed'] and e['b']==n]} for n in g['nodes']]
-            public['question']='Integrate these local visits, account for body width and open doors, and return a minimum-cost feasible start-goal path, or null.'
-        elif condition=='supplied_intermediate':
-            public['capabilities']=['N16','N23']
+    elif nid == 'N23' and query == 'route':
+        public['course'] = 'MAP'
+        if condition != 'natural':
+            graph = scene['graph']
+            inputs.pop('visits', None)
+            inputs['map'] = graph
+            public['question'] = 'Return a shortest feasible route, or null if unreachable. Return JSON.'
+            if condition == 'isolated':
+                inputs['map'] = {**graph, 'edges': [edge for edge in graph['edges']
+                                                     if edge['open'] and edge['width'] >= graph['body_width']]}
+        if 'visits' in inputs:
+            public['capabilities'] = ['N17', 'N16', 'N23']
+        elif condition == 'isolated':
+            public['capabilities'] = ['N23']
         else:
-            inputs['map']={**g,'edges':[e for e in g['edges'] if e['open'] and e['width']>=g['body_width']]}
-            public['capabilities']=['N23']
+            public['capabilities'] = ['N16', 'N23']
     elif nid=='N24' and query=='insert':
         public['course']='INS';public['capabilities']=['N07','N22','N24']
         if condition=='supplied_intermediate':

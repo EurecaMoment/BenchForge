@@ -1,21 +1,30 @@
-import {readFile} from 'node:fs/promises';
+import assessmentTemplate from '../../capabilities/benchmark_design/resources/assessment_template.json' with {type: 'json'};
+import taskTemplates from '../../capabilities/task_catalog/resources/benchmark_templates.json' with {type: 'json'};
 import {qualifyToolNames} from '../tools/benchmark/names.mjs';
 import {stageContract} from '../production/stages.mjs';
 
-/** 读取随模块发布的 JSON 资源，按模块位置解析路径。 */
-async function readResource(name) {
-  const contents = await readFile(new URL('./resources/' + name, import.meta.url), 'utf8');
-  return JSON.parse(contents);
-}
-
-/** 加载工作台使用的静态任务模板目录。 */
+/** Load the static task template directory used by the workbench. */
 export async function readTaskTemplates() {
-  return readResource('task_templates.json');
+  const catalog = structuredClone(taskTemplates);
+  for (const task of catalog.tasks) {
+    for (const template of task.templates) {
+      if (!template.world_program) continue;
+      const query = template.world_program.split('.')[1].replaceAll('_', ' ');
+      template.task_id = task.id;
+      template.title = task.name + ' / ' + query;
+      template.measurement_variant = query;
+      template.output_kind = 'world_result';
+      template.prompt_template = 'Generate ' + query + ' with profile {profile_id}, seed {seed}, difficulty {difficulty}.';
+      template.effective_measurement_conditions =
+        'Generate the registered ' + task.input_mode + ' input from a frozen profile, seed and difficulty.';
+    }
+  }
+  return catalog;
 }
 
-/** 加载评测计划模板，补充阶段契约并规范其中的工具名称引用。 */
+/** Load evaluation plan templates, supplement stage contracts, and normalize tool name references within them. */
 export async function readAssessmentTemplate() {
-  const template = await readResource('assessment_template.json');
+  const template = structuredClone(assessmentTemplate);
   return {...template, stage_contract: stageContract,
     instructions: qualifyToolNames(template.instructions), scene_binding: qualifyToolNames(template.scene_binding)};
 }

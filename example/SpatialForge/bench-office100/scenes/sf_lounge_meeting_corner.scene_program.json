@@ -1,11 +1,11 @@
 {
   "schema": "spatialforge.scene/v2",
   "scene_id": "sf_lounge_meeting_corner",
-  "title": "起居会客角 · 多视角采光修复",
+  "title": "Living reception corner · Multi-view lighting fix",
   "objects": [
     {
       "id": "floor_b",
-      "label": "房间地面",
+      "label": "Room floor",
       "kind": "box",
       "size": [
         5.84,
@@ -31,7 +31,7 @@
     },
     {
       "id": "wall_n_b",
-      "label": "北墙",
+      "label": "North Wall",
       "kind": "box",
       "size": [
         5.84,
@@ -57,7 +57,7 @@
     },
     {
       "id": "wall_w_b",
-      "label": "西墙",
+      "label": "West Wall",
       "kind": "box",
       "size": [
         0.12,
@@ -83,7 +83,7 @@
     },
     {
       "id": "wall_e_b",
-      "label": "东墙",
+      "label": "East wall",
       "kind": "box",
       "size": [
         0.12,
@@ -109,7 +109,7 @@
     },
     {
       "id": "ceiling_b",
-      "label": "吊顶",
+      "label": "ceiling",
       "kind": "box",
       "size": [
         5.84,
@@ -128,7 +128,7 @@
     },
     {
       "id": "wall_s_b",
-      "label": "南墙（含3米窗洞）",
+      "label": "South wall (including 3m window opening)",
       "kind": "composite",
       "size": [
         5.84,
@@ -228,7 +228,7 @@
     },
     {
       "id": "window_s_b",
-      "label": "南窗",
+      "label": "South Window",
       "kind": "office_window",
       "size": [
         0.12,
@@ -259,7 +259,7 @@
     },
     {
       "id": "ground_ext_b",
-      "label": "窗外地面",
+      "label": "Ground outside window",
       "kind": "box",
       "size": [
         16.0,
@@ -292,7 +292,7 @@
     },
     {
       "id": "wall_ext_b",
-      "label": "窗外邻近建筑墙面",
+      "label": "Adjacent building wall outside window",
       "kind": "box",
       "size": [
         14.0,
@@ -325,7 +325,7 @@
     },
     {
       "id": "wall_sk_b_n",
-      "label": "北墙踢脚线",
+      "label": "Baseboard on north wall",
       "kind": "box",
       "size": [
         5.56,
@@ -344,7 +344,7 @@
     },
     {
       "id": "wall_sk_b_w",
-      "label": "西墙踢脚线",
+      "label": "Baseboard on west wall",
       "kind": "box",
       "size": [
         0.025,
@@ -363,7 +363,7 @@
     },
     {
       "id": "wall_sk_b_e",
-      "label": "东墙踢脚线",
+      "label": "East wall baseboard",
       "kind": "box",
       "size": [
         0.025,
@@ -382,7 +382,7 @@
     },
     {
       "id": "wall_sk_b_s1",
-      "label": "南墙踢脚线段一",
+      "label": "South wall baseboard segment 1",
       "kind": "box",
       "size": [
         1.1799999999999997,
@@ -401,7 +401,7 @@
     },
     {
       "id": "wall_sk_b_s2",
-      "label": "南墙踢脚线段二",
+      "label": "South wall baseboard segment 2",
       "kind": "box",
       "size": [
         1.1799999999999997,
@@ -420,7 +420,7 @@
     },
     {
       "id": "rug_b",
-      "label": "地毯",
+      "label": "Carpet",
       "kind": "box",
       "size": [
         1.7,
@@ -446,7 +446,7 @@
     },
     {
       "id": "sofa_b",
-      "label": "双人沙发",
+      "label": "Two-seater sofa",
       "kind": "office_sofa",
       "size": [
         0.82,
@@ -478,7 +478,7 @@
     },
     {
       "id": "armchair_b1",
-      "label": "西侧扶手椅",
+      "label": "West Armchair",
       "kind": "office_armchair",
       "size": [
         0.82,
@@ -510,7 +510,7 @@
     },
     {
       "id": "armchair_b2",
-      "label": "东侧扶手椅",
+      "label": "East Armchair",
       "kind": "office_armchair",
       "size": [
         0.82,
@@ -542,7 +542,7 @@
     },
     {
       "id": "coffee_table_b",
-      "label": "茶几",
+      "label": "coffee table",
       "kind": "office_coffee_table",
       "size": [
         0.5,
@@ -561,7 +561,7 @@
     },
     {
       "id": "mug_b1",
-      "label": "马克杯1",
+      "label": "Mug 1",
       "kind": "mug",
       "size": [
         0.0924,
@@ -590,7 +590,7 @@
     },
     {
       "id": "mug_b2",
-      "label": "马克杯2",
+      "label": "Mug 2",
       "kind": "mug",
       "size": [
         0.0924,
@@ -619,7 +619,7 @@
     },
     {
       "id": "book_b1",
-      "label": "茶几书",
+      "label": "coffee table book",
       "kind": "office_book",
       "size": [
         0.02,
@@ -644,7 +644,7 @@
     },
     {
       "id": "bookcase_b",
-      "label": "书柜",
+      "label": "Bookshelf",
       "kind": "office_bookcase",
       "size": [
         0.418,
@@ -663,7 +663,7 @@
     },
     {
       "id": "sidecab_b",
-      "label": "边柜",
+      "label": "Sideboard",
       "kind": "office_file_cabinet",
       "size": [
         0.703,
@@ -682,7 +682,7 @@
     },
     {
       "id": "lamp_b",
-      "label": "边柜台灯",
+      "label": "Side table lamp",
       "kind": "office_lamp",
       "size": [
         0.21,
@@ -701,7 +701,7 @@
     },
     {
       "id": "book_b2",
-      "label": "边柜书组",
+      "label": "Side cabinet book group",
       "kind": "office_books",
       "size": [
         0.18014,
@@ -726,7 +726,7 @@
     },
     {
       "id": "plant_b",
-      "label": "盆栽",
+      "label": "Potted plant",
       "kind": "office_plant",
       "size": [
         1.17443,
@@ -745,7 +745,7 @@
     },
     {
       "id": "bin_b",
-      "label": "收纳箱",
+      "label": "storage box",
       "kind": "bin",
       "size": [
         0.198,
@@ -1139,14 +1139,14 @@
   "semantic_layers": [
     {
       "id": "asset_kind",
-      "name": "官方资产类别",
+      "name": "Official asset category",
       "authority": "simulator"
     }
   ],
   "assumptions": [
-    "家具尺寸取自 Isaac 官方资产库 USD 几何界，物理参数未标定。",
-    "马克杯/书/收纳bin 的质量与摩擦为合成先验，沉降与接触以本次仿真回执为准。",
-    "光照为渲染起始设置，不是校准照度；不声称真实测量。"
+    "Furniture dimensions are taken from the Isaac official asset library USD geometry bounds; physical parameters are not calibrated.",
+    "Mass and friction for mugs/books/storage bins are synthetic priors; settling and contact are based on this simulation's receipt.",
+    "Lighting is the initial rendering setting, not calibrated illuminance; no claim of real measurement."
   ],
   "provenance": {
     "sources": [
@@ -1163,6 +1163,6 @@
     "generator": "bench-office100/scenes/gen_scene_programs.py v2-calibrated-facing",
     "created_by": "session-13742859-5f94-4ca8-ab53-2ffc86ae2e12",
     "revision": 4,
-    "notes": "Furniture kinds are official NVIDIA Isaac assets with measured bounding boxes; walls/floor/ceiling/rug are authored architecture, not object proxies. 会客第二轮候选仅降低原生窗玻璃alpha倍率以检验灰雾改善；实拍view_0及原生最终位姿已证明两杯柄朝左右外侧，view_1/view_4已覆盖南窗。保留全部杯/灯支撑、座椅原材质、全部灯光、曝光和8机位。候选尚未新采或视觉验收。"
+    "notes": "Furniture kinds are official NVIDIA Isaac assets with measured bounding boxes; walls/floor/ceiling/rug are authored architecture, not object proxies. The second round of living room candidates only reduces the native window glass alpha multiplier to test haze improvement; real capture view_0 and native final poses have proven that both cup handles face outward left and right, while view_1/view_4 cover the south window. All cup/lamp supports, original seat materials, all lights, exposure, and 8 camera positions are retained. Candidates have not yet been newly captured or visually accepted."
   }
 }

@@ -16,7 +16,6 @@
   let selected = "alfred";
   let sampleIndex = 0;
   let mediaIndex = 0;
-  let language = "en";
   let repairId = "sht";
   let repairState = "after";
   let taskIndex = 0;
@@ -37,11 +36,10 @@
     }
     const item = currentSample();
     const meta = settings[selected];
-    const english = language === "en";
     const image = item.images[mediaIndex] || item.images[0];
-    const choices = english ? item.choices_en : item.choices_original;
-    const capability = english ? item.capability_en : item.capability;
-    const answer = english ? item.answer_display_en : item.answer_display_original;
+    const choices = item.choices_en;
+    const capability = item.capability_en;
+    const answer = item.answer_display_en;
     document.querySelectorAll("[data-example]").forEach(button => {
       const active = button.dataset.example === selected;
       button.setAttribute("aria-selected",String(active));
@@ -50,9 +48,9 @@
     panel.setAttribute("aria-labelledby",`example-tab-${selected}`);
     panel.innerHTML = `<div class="example-heading"><h3>${esc(meta.suite)}</h3><p>${dataset.examples.length} selected examples from 10,000 questions</p></div>
       <div class="sample-picker" role="group" aria-label="Select a benchmark example">${dataset.examples.map((sample,index) => `<button data-sample="${index}" aria-pressed="${sampleIndex === index}" class="${sampleIndex === index ? "is-active" : ""}"><img src="${esc(sample.images[0].src)}" alt="" loading="lazy"><span><strong>${String(index+1).padStart(2,"0")}</strong> ${esc(sample.capability_en)}</span></button>`).join("")}</div>
-      <div class="showcase-toolbar"><div class="sample-stepper"><button data-step="-1" aria-label="Previous example">←</button><span>Example ${sampleIndex+1} / ${dataset.examples.length}</span><button data-step="1" aria-label="Next example">→</button></div><div class="state-toggle" role="group" aria-label="Question language"><button data-language="en" aria-pressed="${english}" class="${english ? "is-active" : ""}">English translation</button><button data-language="original" aria-pressed="${!english}" class="${!english ? "is-active" : ""}" lang="zh-CN">中文原题</button></div></div>
+      <div class="showcase-toolbar"><div class="sample-stepper"><button data-step="-1" aria-label="Previous example">←</button><span>Example ${sampleIndex+1} / ${dataset.examples.length}</span><button data-step="1" aria-label="Next example">→</button></div></div>
       <div class="example-main showcase-main"><figure class="example-figure showcase-figure"><a class="figure-link" href="${esc(image.src)}" target="_blank" rel="noopener" aria-label="Open source observation at full size"><img src="${esc(image.src)}" width="${image.width}" height="${image.height}" alt="${esc(item.capability_en)}: ${esc(image.label)}"></a>${item.images.length > 1 ? `<div class="observation-picker" role="group" aria-label="Evidence images">${item.images.map((media,index)=>`<button data-media="${index}" aria-pressed="${index===mediaIndex}" class="${index===mediaIndex ? "is-active" : ""}">${esc(media.label || `Image ${index+1}`)}</button>`).join("")}</div>` : ""}<figcaption>${esc(image.label || "Observation")} · <a href="${esc(image.src)}" target="_blank" rel="noopener">Full-size image</a></figcaption></figure>
-      <div class="question-panel" lang="${english ? "en" : "zh-CN"}"><p class="sample-capability">${esc(capability)}</p><p class="question-text">${esc(english ? item.question_en : item.question_original)}</p>${choices?.length ? `<ul class="options">${choices.map(choice=>`<li>${esc(choice)}</li>`).join("")}</ul>` : ""}<details class="reference-answer"><summary>${english ? "Show reference answer" : "查看参考答案"}</summary><p>${esc(answer)}</p></details><p class="record-format"><strong>Format:</strong> ${esc(item.question_type_en || item.question_type)}<span>·</span><strong>Difficulty:</strong> ${esc(item.difficulty)}</p></div></div>
+      <div class="question-panel" lang="en"><p class="sample-capability">${esc(capability)}</p><p class="question-text">${esc(item.question_en)}</p>${choices?.length ? `<ul class="options">${choices.map(choice=>`<li>${esc(choice)}</li>`).join("")}</ul>` : ""}<details class="reference-answer"><summary>Show reference answer</summary><p>${esc(answer)}</p></details><p class="record-format"><strong>Format:</strong> ${esc(item.question_type_en || item.question_type)}<span>·</span><strong>Difficulty:</strong> ${esc(item.difficulty)}</p></div></div>
       <p class="dataset-record"><code>${esc(item.id)}</code><button class="record-download" data-download-record>Download this record (JSON)</button></p>`;
   }
   tabs.addEventListener("click",event=>{
@@ -81,9 +79,6 @@
     } else if (button.hasAttribute("data-step")) {
       sampleIndex=(sampleIndex+Number(button.dataset.step)+currentDataset().examples.length)%currentDataset().examples.length; mediaIndex=0;
       focusSelector=`[data-step="${button.dataset.step}"]`;
-    } else if (button.hasAttribute("data-language")) {
-      language=button.dataset.language;
-      focusSelector=`[data-language="${language}"]`;
     } else if (button.hasAttribute("data-media")) {
       mediaIndex=Number(button.dataset.media);
       focusSelector=`[data-media="${mediaIndex}"]`;

@@ -14,13 +14,13 @@ window.BENCHFORGE_SHOWCASE = {
           "question_type": "marked_object_choice",
           "question_type_en": "Marked-object choice",
           "difficulty": "medium",
-          "question_original": "观察 A、B、C、D 的标记位置，哪一个最靠画面右边？",
+          "question_original": "Looking at the marked positions A–D, which one lies farthest to the right in the image?",
           "question_en": "Looking at the marked positions A–D, which one lies farthest to the right in the image?",
           "choices_original": [
-            "A. 标注物体 A",
-            "B. 标注物体 B",
-            "C. 标注物体 C",
-            "D. 标注物体 D"
+            "A. Marked object A",
+            "B. Marked object B",
+            "C. Marked object C",
+            "D. Marked object D"
           ],
           "choices_en": [
             "A. Marked object A",
@@ -29,7 +29,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Marked object D"
           ],
           "answer_raw": "D",
-          "answer_display_original": "D. 标注物体 D",
+          "answer_display_original": "D. Marked object D",
           "answer_display_en": "D. Marked object D",
           "images": [
             {
@@ -54,7 +54,7 @@ window.BENCHFORGE_SHOWCASE = {
             "source_jsonl": "data/test-00000-of-00001.jsonl"
           },
           "capability_id": "C03_IMAGE_PLANE_SPATIAL",
-          "capability": "图像平面空间关系"
+          "capability": "Image-plane spatial relations"
         },
         {
           "id": "ALFRED_GT_OBJECTIVE_004018",
@@ -62,15 +62,15 @@ window.BENCHFORGE_SHOWCASE = {
           "question_type": "interval_choice",
           "question_type_en": "Interval choice",
           "difficulty": "medium",
-          "question_original": "画面中的生菜可见实例数落在哪个范围？",
+          "question_original": "How many visible lettuce instances are in the image?",
           "question_en": "How many visible lettuce instances are in the image?",
           "choices_original": [
-            "A. 0 个",
-            "B. 1 个",
-            "C. 2 个",
-            "D. 3-4 个",
-            "E. 5-8 个",
-            "F. 9 个及以上"
+            "A. 0",
+            "B. 1",
+            "C. 2",
+            "D. 3–4",
+            "E. 5–8",
+            "F. 9 or more"
           ],
           "choices_en": [
             "A. 0",
@@ -81,7 +81,7 @@ window.BENCHFORGE_SHOWCASE = {
             "F. 9 or more"
           ],
           "answer_raw": "C",
-          "answer_display_original": "C. 2 个",
+          "answer_display_original": "C. 2",
           "answer_display_en": "C. 2",
           "images": [
             {
@@ -99,7 +99,7 @@ window.BENCHFORGE_SHOWCASE = {
             "source_jsonl": "data/test-00000-of-00001.jsonl"
           },
           "capability_id": "C02_COUNTING_SET_SIZE",
-          "capability": "实例计数与集合大小"
+          "capability": "Counting and set size"
         },
         {
           "id": "ALFRED_GT_OBJECTIVE_006098",
@@ -107,13 +107,13 @@ window.BENCHFORGE_SHOWCASE = {
           "question_type": "multi_choice",
           "question_type_en": "Multiple choice",
           "difficulty": "hard",
-          "question_original": "请多选当前放在 R 上或 R 里面的标注物体。",
+          "question_original": "Select all marked objects that are currently on or inside R.",
           "question_en": "Select all marked objects that are currently on or inside R.",
           "choices_original": [
-            "A. 标注物体 A",
-            "B. 标注物体 B",
-            "C. 标注物体 C",
-            "D. 标注物体 D"
+            "A. Marked object A",
+            "B. Marked object B",
+            "C. Marked object C",
+            "D. Marked object D"
           ],
           "choices_en": [
             "A. Marked object A",
@@ -122,7 +122,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Marked object D"
           ],
           "answer_raw": "[\"A\",\"C\"]",
-          "answer_display_original": "A. 标注物体 A; C. 标注物体 C",
+          "answer_display_original": "A. Marked object A; C. Marked object C",
           "answer_display_en": "A. Marked object A; C. Marked object C",
           "images": [
             {
@@ -147,7 +147,7 @@ window.BENCHFORGE_SHOWCASE = {
             "source_jsonl": "data/test-00000-of-00001.jsonl"
           },
           "capability_id": "C05_RECEPTACLE_CONTAINMENT",
-          "capability": "容器与承载关系"
+          "capability": "Receptacle and containment relations"
         },
         {
           "id": "ALFRED_GT_OBJECTIVE_002001",
@@ -155,18 +155,18 @@ window.BENCHFORGE_SHOWCASE = {
           "question_type": "multi_view_choice",
           "question_type_en": "Multi-view choice",
           "difficulty": "medium",
-          "question_original": "比较图 A 和图 B，勺子是否只在其中一张图里可见？",
+          "question_original": "Compare images A and B. Is the spoon visible in only one of them?",
           "question_en": "Compare images A and B. Is the spoon visible in only one of them?",
           "choices_original": [
-            "A. 是",
-            "B. 否"
+            "A. Yes",
+            "B. No"
           ],
           "choices_en": [
             "A. Yes",
             "B. No"
           ],
           "answer_raw": "A",
-          "answer_display_original": "A. 是",
+          "answer_display_original": "A. Yes",
           "answer_display_en": "A. Yes",
           "images": [
             {
@@ -198,7 +198,7 @@ window.BENCHFORGE_SHOWCASE = {
             "source_jsonl": "data/test-00000-of-00001.jsonl"
           },
           "capability_id": "C07_TEMPORAL_VISIBILITY_TRAJECTORY",
-          "capability": "多帧可见性与轨迹顺序"
+          "capability": "Temporal visibility and trajectories"
         },
         {
           "id": "ALFRED_GT_OBJECTIVE_002876",
@@ -206,13 +206,13 @@ window.BENCHFORGE_SHOWCASE = {
           "question_type": "multi_choice",
           "question_type_en": "Multiple choice",
           "difficulty": "medium",
-          "question_original": "下面这些类别中，哪些确实出现在当前画面里？",
+          "question_original": "Which of the following categories are actually present in the current view? Select all that apply.",
           "question_en": "Which of the following categories are actually present in the current view? Select all that apply.",
           "choices_original": [
-            "A. 皮搋子",
-            "B. 淋浴玻璃",
-            "C. 毛巾架",
-            "D. 盘子"
+            "A. Toilet plunger",
+            "B. Shower glass",
+            "C. Towel rack",
+            "D. Plate"
           ],
           "choices_en": [
             "A. Toilet plunger",
@@ -221,7 +221,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Plate"
           ],
           "answer_raw": "[\"B\",\"C\"]",
-          "answer_display_original": "B. 淋浴玻璃; C. 毛巾架",
+          "answer_display_original": "B. Shower glass; C. Towel rack",
           "answer_display_en": "B. Shower glass; C. Towel rack",
           "images": [
             {
@@ -239,7 +239,7 @@ window.BENCHFORGE_SHOWCASE = {
             "source_jsonl": "data/test-00000-of-00001.jsonl"
           },
           "capability_id": "C01_OBJECT_VISIBILITY",
-          "capability": "可见对象与类别识别"
+          "capability": "Object visibility"
         },
         {
           "id": "ALFRED_GT_OBJECTIVE_002365",
@@ -247,13 +247,13 @@ window.BENCHFORGE_SHOWCASE = {
           "question_type": "multi_choice",
           "question_type_en": "Multiple choice",
           "difficulty": "medium",
-          "question_original": "A、B、C、D 中，请选出所有当前支持被切开的物体。",
+          "question_original": "Which of objects A–D can currently be sliced? Select all that apply.",
           "question_en": "Which of objects A–D can currently be sliced? Select all that apply.",
           "choices_original": [
-            "A. 标注物体 A",
-            "B. 标注物体 B",
-            "C. 标注物体 C",
-            "D. 标注物体 D"
+            "A. Marked object A",
+            "B. Marked object B",
+            "C. Marked object C",
+            "D. Marked object D"
           ],
           "choices_en": [
             "A. Marked object A",
@@ -262,7 +262,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Marked object D"
           ],
           "answer_raw": "[\"B\"]",
-          "answer_display_original": "B. 标注物体 B",
+          "answer_display_original": "B. Marked object B",
           "answer_display_en": "B. Marked object B",
           "images": [
             {
@@ -287,7 +287,7 @@ window.BENCHFORGE_SHOWCASE = {
             "source_jsonl": "data/test-00000-of-00001.jsonl"
           },
           "capability_id": "C08_OBJECT_STATE_AFFORDANCE",
-          "capability": "对象状态与可操作属性"
+          "capability": "Object state and affordance"
         }
       ]
     },
@@ -302,7 +302,7 @@ window.BENCHFORGE_SHOWCASE = {
           "question_type": "multi_view_choice",
           "question_type_en": "Multi-view choice",
           "difficulty": "hard",
-          "question_original": "比较 T1→T2、T2→T3、T3→T4，哪一步在俯视图上最长？",
+          "question_original": "Compare T1→T2, T2→T3, and T3→T4. Which segment is longest in the top-down view?",
           "question_en": "Compare T1→T2, T2→T3, and T3→T4. Which segment is longest in the top-down view?",
           "choices_original": [
             "A. T3→T4",
@@ -361,7 +361,7 @@ window.BENCHFORGE_SHOWCASE = {
             "source_jsonl": "data/test-00000-of-00001.jsonl"
           },
           "capability_id": "HAB_C05",
-          "capability": "相机平面轨迹"
+          "capability": "Trajectory segment comparison"
         },
         {
           "id": "apartment_1_HAB_C08_Q03_DISTANCE_FROM_START_ORDER_0036",
@@ -369,12 +369,12 @@ window.BENCHFORGE_SHOWCASE = {
           "question_type": "ordered_list",
           "question_type_en": "Ordered list",
           "difficulty": "hard",
-          "question_original": "以后续采集点到 T1 的平面距离为准，给出由近到远的顺序。",
+          "question_original": "Using planar distance from T1 to the later capture points, order them from nearest to farthest.",
           "question_en": "Using planar distance from T1 to the later capture points, order them from nearest to farthest.",
           "choices_original": [
-            "A. 时刻 T2",
-            "B. 时刻 T4",
-            "C. 时刻 T3"
+            "A. Time step T2",
+            "B. Time step T4",
+            "C. Time step T3"
           ],
           "choices_en": [
             "A. Time step T2",
@@ -382,7 +382,7 @@ window.BENCHFORGE_SHOWCASE = {
             "C. Time step T3"
           ],
           "answer_raw": "[\"A\",\"C\",\"B\"]",
-          "answer_display_original": "A. 时刻 T2 → C. 时刻 T3 → B. 时刻 T4",
+          "answer_display_original": "A. Time step T2 → C. Time step T3 → B. Time step T4",
           "answer_display_en": "A. Time step T2 → C. Time step T3 → B. Time step T4",
           "images": [
             {
@@ -428,7 +428,7 @@ window.BENCHFORGE_SHOWCASE = {
             "source_jsonl": "data/test-00000-of-00001.jsonl"
           },
           "capability_id": "HAB_C08",
-          "capability": "采集顺序与多视角一致性"
+          "capability": "Trajectory distance ordering"
         },
         {
           "id": "apartment_1_HAB_C05_Q02_NET_DIRECTION_0005",
@@ -436,13 +436,13 @@ window.BENCHFORGE_SHOWCASE = {
           "question_type": "single_choice",
           "question_type_en": "Single choice",
           "difficulty": "medium",
-          "question_original": "从起点 T1 到终点 T4，总体位移更接近哪个方向？",
+          "question_original": "From T1 to T4, in which direction is the net displacement primarily oriented?",
           "question_en": "From T1 to T4, in which direction is the net displacement primarily oriented?",
           "choices_original": [
-            "A. 朝北",
-            "B. 朝东",
-            "C. 朝西",
-            "D. 朝南"
+            "A. North",
+            "B. East",
+            "C. West",
+            "D. South"
           ],
           "choices_en": [
             "A. North",
@@ -451,7 +451,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. South"
           ],
           "answer_raw": "A",
-          "answer_display_original": "A. 朝北",
+          "answer_display_original": "A. North",
           "answer_display_en": "A. North",
           "images": [
             {
@@ -497,7 +497,7 @@ window.BENCHFORGE_SHOWCASE = {
             "source_jsonl": "data/test-00000-of-00001.jsonl"
           },
           "capability_id": "HAB_C05",
-          "capability": "相机平面轨迹"
+          "capability": "Net camera displacement"
         },
         {
           "id": "apartment_1_HAB_C06_Q01_HEADING_CHANGE_0003",
@@ -505,13 +505,13 @@ window.BENCHFORGE_SHOWCASE = {
           "question_type": "multi_view_choice",
           "question_type_en": "Multi-view choice",
           "difficulty": "medium",
-          "question_original": "只看俯视图里的箭头，选择最合适的转向描述。",
+          "question_original": "Based only on the arrows in the top-down view, choose the most suitable description of the turn.",
           "question_en": "Based only on the arrows in the top-down view, choose the most suitable description of the turn.",
           "choices_original": [
-            "A. 俯视图中顺时针转动",
-            "B. 接近反向转动",
-            "C. 俯视图中逆时针转动",
-            "D. 基本保持原方向"
+            "A. Clockwise turn in the top-down view",
+            "B. Almost a reversal of direction",
+            "C. Counterclockwise turn in the top-down view",
+            "D. Orientation remains nearly unchanged"
           ],
           "choices_en": [
             "A. Clockwise turn in the top-down view",
@@ -520,7 +520,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Orientation remains nearly unchanged"
           ],
           "answer_raw": "B",
-          "answer_display_original": "B. 接近反向转动",
+          "answer_display_original": "B. Almost a reversal of direction",
           "answer_display_en": "B. Almost a reversal of direction",
           "images": [
             {
@@ -552,7 +552,7 @@ window.BENCHFORGE_SHOWCASE = {
             "source_jsonl": "data/test-00000-of-00001.jsonl"
           },
           "capability_id": "HAB_C06",
-          "capability": "相机朝向变化"
+          "capability": "Camera heading change"
         },
         {
           "id": "apartment_1_HAB_C05_Q03_CLOSEST_REVISIT_0012",
@@ -560,12 +560,12 @@ window.BENCHFORGE_SHOWCASE = {
           "question_type": "multi_view_choice",
           "question_type_en": "Multi-view choice",
           "difficulty": "hard",
-          "question_original": "后面哪个采集点最像回到 T1 附近？",
+          "question_original": "Which later capture point comes closest to T1?",
           "question_en": "Which later capture point comes closest to T1?",
           "choices_original": [
-            "A. 时刻 T4",
-            "B. 时刻 T3",
-            "C. 时刻 T2"
+            "A. Time step T4",
+            "B. Time step T3",
+            "C. Time step T2"
           ],
           "choices_en": [
             "A. Time step T4",
@@ -573,7 +573,7 @@ window.BENCHFORGE_SHOWCASE = {
             "C. Time step T2"
           ],
           "answer_raw": "C",
-          "answer_display_original": "C. 时刻 T2",
+          "answer_display_original": "C. Time step T2",
           "answer_display_en": "C. Time step T2",
           "images": [
             {
@@ -619,7 +619,7 @@ window.BENCHFORGE_SHOWCASE = {
             "source_jsonl": "data/test-00000-of-00001.jsonl"
           },
           "capability_id": "HAB_C05",
-          "capability": "相机平面轨迹"
+          "capability": "Trajectory return proximity"
         },
         {
           "id": "apartment_1_HAB_C06_Q02_CARDINAL_HEADING_0011",
@@ -627,13 +627,13 @@ window.BENCHFORGE_SHOWCASE = {
           "question_type": "single_choice",
           "question_type_en": "Single choice",
           "difficulty": "simple",
-          "question_original": "根据右侧俯视图，T1 的相机主要朝哪个方向？",
+          "question_original": "Which cardinal direction is the camera at T1 primarily facing?",
           "question_en": "Which cardinal direction is the camera at T1 primarily facing?",
           "choices_original": [
-            "A. 朝东",
-            "B. 朝南",
-            "C. 朝北",
-            "D. 朝西"
+            "A. East",
+            "B. South",
+            "C. North",
+            "D. West"
           ],
           "choices_en": [
             "A. East",
@@ -642,7 +642,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. West"
           ],
           "answer_raw": "B",
-          "answer_display_original": "B. 朝南",
+          "answer_display_original": "B. South",
           "answer_display_en": "B. South",
           "images": [
             {
@@ -667,7 +667,7 @@ window.BENCHFORGE_SHOWCASE = {
             "source_jsonl": "data/test-00000-of-00001.jsonl"
           },
           "capability_id": "HAB_C06",
-          "capability": "相机朝向变化"
+          "capability": "Cardinal camera heading"
         }
       ]
     },
@@ -678,18 +678,18 @@ window.BENCHFORGE_SHOWCASE = {
       "examples": [
         {
           "id": "Town10HD_Opt_front_00003_CARLA_GT_O3_IMAGE_PLANE_SPATIAL_003_005763",
-          "capability": "图像平面空间关系",
+          "capability": "Image-plane spatial relation",
           "capability_en": "Image-plane spatial relation",
           "capability_id": "O3_image_plane_spatial_relation",
           "question_type": "ordered_list",
           "question_type_en": "Ordered list",
           "difficulty": "medium",
-          "question_original": "观察标注图，A、B、C 在画面里的横向顺序是什么？",
+          "question_original": "In the annotated image, what is the left-to-right order of A, B, and C?",
           "question_en": "In the annotated image, what is the left-to-right order of A, B, and C?",
           "choices_original": [
-            "A. 标注物体 A",
-            "B. 标注物体 B",
-            "C. 标注物体 C"
+            "A. Marked object A",
+            "B. Marked object B",
+            "C. Marked object C"
           ],
           "choices_en": [
             "A. Marked object A",
@@ -697,7 +697,7 @@ window.BENCHFORGE_SHOWCASE = {
             "C. Marked object C"
           ],
           "answer_raw": "[\"B\",\"A\",\"C\"]",
-          "answer_display_original": "从左到右（按标注框中心）：标注对象 B → 标注对象 A → 标注对象 C",
+          "answer_display_original": "Left to right by marked-box center: object B → object A → object C",
           "answer_display_en": "Left to right by marked-box center: object B → object A → object C",
           "images": [
             {
@@ -717,18 +717,18 @@ window.BENCHFORGE_SHOWCASE = {
         },
         {
           "id": "Town10HD_Opt_side_right_00033_CARLA_GT_O3_IMAGE_PLANE_SPATIAL_004_002756",
-          "capability": "图像平面空间关系",
+          "capability": "Image-plane spatial relation",
           "capability_en": "Image-plane spatial relation",
           "capability_id": "O3_image_plane_spatial_relation",
           "question_type": "ordered_list",
           "question_type_en": "Ordered list",
           "difficulty": "medium",
-          "question_original": "将这些候选标注目标按从左到右排列。",
+          "question_original": "Order the marked targets from left to right.",
           "question_en": "Order the marked targets from left to right.",
           "choices_original": [
-            "A. 标注物体 A",
-            "B. 标注物体 B",
-            "C. 标注物体 C"
+            "A. Marked object A",
+            "B. Marked object B",
+            "C. Marked object C"
           ],
           "choices_en": [
             "A. Marked object A",
@@ -736,7 +736,7 @@ window.BENCHFORGE_SHOWCASE = {
             "C. Marked object C"
           ],
           "answer_raw": "[\"B\",\"A\",\"C\"]",
-          "answer_display_original": "从左到右（按标注框中心）：标注对象 B → 标注对象 A → 标注对象 C",
+          "answer_display_original": "Left to right by marked-box center: object B → object A → object C",
           "answer_display_en": "Left to right by marked-box center: object B → object A → object C",
           "images": [
             {
@@ -756,18 +756,18 @@ window.BENCHFORGE_SHOWCASE = {
         },
         {
           "id": "Town01_Opt_side_right_00029_CARLA_GT_O3_IMAGE_PLANE_SPATIAL_001_000061",
-          "capability": "图像平面空间关系",
+          "capability": "Image-plane spatial relation",
           "capability_en": "Image-plane spatial relation",
           "capability_id": "O3_image_plane_spatial_relation",
           "question_type": "ordered_list",
           "question_type_en": "Ordered list",
           "difficulty": "medium",
-          "question_original": "观察标注图，A、B、C 在画面里的横向顺序是什么？",
+          "question_original": "In the annotated image, what is the left-to-right order of A, B, and C?",
           "question_en": "In the annotated image, what is the left-to-right order of A, B, and C?",
           "choices_original": [
-            "A. 标注物体 A",
-            "B. 标注物体 B",
-            "C. 标注物体 C"
+            "A. Marked object A",
+            "B. Marked object B",
+            "C. Marked object C"
           ],
           "choices_en": [
             "A. Marked object A",
@@ -775,7 +775,7 @@ window.BENCHFORGE_SHOWCASE = {
             "C. Marked object C"
           ],
           "answer_raw": "[\"B\",\"C\",\"A\"]",
-          "answer_display_original": "从左到右（按标注框中心）：标注对象 B → 标注对象 C → 标注对象 A",
+          "answer_display_original": "Left to right by marked-box center: object B → object C → object A",
           "answer_display_en": "Left to right by marked-box center: object B → object C → object A",
           "images": [
             {
@@ -802,24 +802,24 @@ window.BENCHFORGE_SHOWCASE = {
       "examples": [
         {
           "id": "LIBERO-OBJ-000048",
-          "capability": "双视角一致性与相机识别",
+          "capability": "Multi-view consistency",
           "capability_id": "LC9_MULTI_VIEW_CONSISTENCY",
           "capability_en": "Multi-view consistency",
           "question_type": "multi_view_choice",
           "question_type_en": "Multi-view choice",
           "difficulty": "simple",
-          "question_original": "从两个相机画面中选出手眼相机视角。",
+          "question_original": "Select the eye-in-hand camera view from the two camera images.",
           "question_en": "Select the eye-in-hand camera view from the two camera images.",
           "choices_original": [
-            "A. 面板 A",
-            "B. 面板 B"
+            "A. Panel A",
+            "B. Panel B"
           ],
           "choices_en": [
             "A. Panel A",
             "B. Panel B"
           ],
           "answer_raw": "B",
-          "answer_display_original": "B. 面板 B",
+          "answer_display_original": "B. Panel B",
           "answer_display_en": "B. Panel B",
           "images": [
             {
@@ -839,22 +839,22 @@ window.BENCHFORGE_SHOWCASE = {
         },
         {
           "id": "LIBERO-OBJ-000030",
-          "capability": "时序轨迹与状态变化",
+          "capability": "Temporal trajectory",
           "capability_id": "LC7_TEMPORAL_TRAJECTORY",
           "capability_en": "Temporal trajectory",
           "question_type": "temporal_choice",
           "question_type_en": "Temporal choice",
           "difficulty": "medium",
-          "question_original": "观察轨迹标识，末端从开始到结束的主要方向是什么？",
+          "question_original": "From the trajectory visualization, what is the end effector’s primary direction of motion from start to end?",
           "question_en": "From the trajectory visualization, what is the end effector’s primary direction of motion from start to end?",
           "choices_original": [
-            "A. 向下",
-            "B. 向后",
-            "C. 向右",
-            "D. 向左",
-            "E. 向上",
-            "F. 动作幅度很小",
-            "G. 向前"
+            "A. Down",
+            "B. Backward",
+            "C. To the right",
+            "D. To the left",
+            "E. Up",
+            "F. Movement is minimal",
+            "G. Forward"
           ],
           "choices_en": [
             "A. Down",
@@ -866,7 +866,7 @@ window.BENCHFORGE_SHOWCASE = {
             "G. Forward"
           ],
           "answer_raw": "C",
-          "answer_display_original": "C. 向右",
+          "answer_display_original": "C. To the right",
           "answer_display_en": "C. To the right",
           "images": [
             {
@@ -886,18 +886,18 @@ window.BENCHFORGE_SHOWCASE = {
         },
         {
           "id": "LIBERO-OBJ-000008",
-          "capability": "距离与接近关系",
+          "capability": "Distance and proximity",
           "capability_id": "LC4_DISTANCE_PROXIMITY",
           "capability_en": "Distance and proximity",
           "question_type": "marked_object_choice",
           "question_type_en": "Marked-object choice",
           "difficulty": "medium",
-          "question_original": "以 A 为参照，哪个标注物体最靠近它？",
+          "question_original": "Taking A as the reference, which labeled object is closest to it?",
           "question_en": "Taking A as the reference, which labeled object is closest to it?",
           "choices_original": [
-            "B. 标注物体 B",
-            "C. 标注物体 C",
-            "D. 标注物体 D"
+            "B. Labeled object B",
+            "C. Labeled object C",
+            "D. Labeled object D"
           ],
           "choices_en": [
             "B. Labeled object B",
@@ -905,7 +905,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Labeled object D"
           ],
           "answer_raw": "C",
-          "answer_display_original": "C. 标注物体 C",
+          "answer_display_original": "C. Labeled object C",
           "answer_display_en": "C. Labeled object C",
           "images": [
             {
@@ -925,19 +925,19 @@ window.BENCHFORGE_SHOWCASE = {
         },
         {
           "id": "LIBERO-OBJ-000005",
-          "capability": "排序与区域定位",
+          "capability": "Spatial order and regions",
           "capability_id": "LC5_ORDER_AND_REGION",
           "capability_en": "Spatial order and regions",
           "question_type": "ordered_list",
           "question_type_en": "Ordered list",
           "difficulty": "hard",
-          "question_original": "请从标注图中判断 A、B、C、D 的从右到左排序。",
+          "question_original": "From the labeled diagram, order A, B, C, and D from right to left.",
           "question_en": "From the labeled diagram, order A, B, C, and D from right to left.",
           "choices_original": [
-            "A. 标注物体 A",
-            "B. 标注物体 B",
-            "C. 标注物体 C",
-            "D. 标注物体 D"
+            "A. Labeled object A",
+            "B. Labeled object B",
+            "C. Labeled object C",
+            "D. Labeled object D"
           ],
           "choices_en": [
             "A. Labeled object A",
@@ -946,7 +946,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Labeled object D"
           ],
           "answer_raw": "[\"A\",\"D\",\"B\",\"C\"]",
-          "answer_display_original": "A. 标注物体 A → D. 标注物体 D → B. 标注物体 B → C. 标注物体 C",
+          "answer_display_original": "A. Labeled object A → D. Labeled object D → B. Labeled object B → C. Labeled object C",
           "answer_display_en": "A. Labeled object A → D. Labeled object D → B. Labeled object B → C. Labeled object C",
           "images": [
             {
@@ -966,13 +966,13 @@ window.BENCHFORGE_SHOWCASE = {
         },
         {
           "id": "LIBERO-OBJ-000224",
-          "capability": "数量区间与集合判断",
+          "capability": "Object sets and task targets",
           "capability_id": "LC2_COUNT_AND_SET",
           "capability_en": "Object sets and task targets",
           "question_type": "multi_choice",
           "question_type_en": "Multiple choice",
           "difficulty": "hard",
-          "question_original": "根据任务指令，需要重点操作哪些候选物体？可多选。\n任务指令：pick up the tomato sauce and put it in the basket",
+          "question_original": "Which candidate objects are relevant to the task instruction? Select all that apply.\nTask instruction: pick up the tomato sauce and put it in the basket",
           "question_en": "Which candidate objects are relevant to the task instruction? Select all that apply.\nTask instruction: pick up the tomato sauce and put it in the basket",
           "choices_original": [
             "A. alphabet soup",
@@ -1007,24 +1007,24 @@ window.BENCHFORGE_SHOWCASE = {
         },
         {
           "id": "LIBERO-OBJ-000603",
-          "capability": "可见对象清单与类别辨认",
+          "capability": "Object inventory",
           "capability_id": "LC1_OBJECT_INVENTORY",
           "capability_en": "Object inventory",
           "question_type": "yes_no",
           "question_type_en": "Yes / no",
           "difficulty": "simple",
-          "question_original": "根据场景标识，plate 是否在场景中？",
+          "question_original": "According to the scene view, is a plate present?",
           "question_en": "According to the scene view, is a plate present?",
           "choices_original": [
-            "A. 是",
-            "B. 否"
+            "A. Yes",
+            "B. No"
           ],
           "choices_en": [
             "A. Yes",
             "B. No"
           ],
           "answer_raw": "A",
-          "answer_display_original": "A. 是",
+          "answer_display_original": "A. Yes",
           "answer_display_en": "A. Yes",
           "images": [
             {
@@ -1052,18 +1052,18 @@ window.BENCHFORGE_SHOWCASE = {
         {
           "id": "TG_000064_GreatMarsh_P0000_000947_TG_C01_multi_choice_seg_category_multi_03",
           "capability_id": "TG_C01",
-          "capability": "语义类别可见性",
+          "capability": "Semantic-category visibility",
           "capability_en": "Semantic-category visibility",
           "question_type": "multi_choice",
           "question_type_en": "Visible-category selection",
           "difficulty": "medium",
-          "question_original": "哪些选项对应图中有可见像素的类别？",
+          "question_original": "Which options correspond to semantic regions visible in the image? Select all that apply.",
           "question_en": "Which options correspond to semantic regions visible in the image? Select all that apply.",
           "choices_original": [
-            "A. chair 区域",
-            "B. 地面区域",
-            "C. bedframe 区域",
-            "D. tree 区域"
+            "A. Chair region",
+            "B. Ground region",
+            "C. Bed-frame region",
+            "D. Tree region"
           ],
           "choices_en": [
             "A. Chair region",
@@ -1072,7 +1072,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Tree region"
           ],
           "answer_raw": "[\"B\",\"D\"]",
-          "answer_display_original": "B. 地面区域；D. tree 区域",
+          "answer_display_original": "B. Ground region; D. Tree region",
           "answer_display_en": "B. Ground region; D. Tree region",
           "images": [
             {
@@ -1093,18 +1093,18 @@ window.BENCHFORGE_SHOWCASE = {
         {
           "id": "TG_000045_ConstructionSite_P0000_000033_TG_C02_single_choice_seg_area_largest_04",
           "capability_id": "TG_C02",
-          "capability": "语义区域面积比较",
+          "capability": "Visible semantic-region area",
           "capability_en": "Visible semantic-region area",
           "question_type": "single_choice",
           "question_type_en": "Largest visible region",
           "difficulty": "medium",
-          "question_original": "比较这些候选区域，哪一项的可见面积最大？",
+          "question_original": "Among these candidate regions, which has the largest visible area?",
           "question_en": "Among these candidate regions, which has the largest visible area?",
           "choices_original": [
-            "A. wirespool 区域",
-            "B. tarp 区域",
-            "C. 地面区域",
-            "D. concretecolumn 区域"
+            "A. Wire spool region",
+            "B. Tarp region",
+            "C. Ground region",
+            "D. Concrete-column region"
           ],
           "choices_en": [
             "A. Wire spool region",
@@ -1113,7 +1113,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Concrete-column region"
           ],
           "answer_raw": "C",
-          "answer_display_original": "C. 地面区域",
+          "answer_display_original": "C. Ground region",
           "answer_display_en": "C. Ground region",
           "images": [
             {
@@ -1134,18 +1134,18 @@ window.BENCHFORGE_SHOWCASE = {
         {
           "id": "TG_000004_ForestEnv_P0000_001183_TG_C03_grounding_choice_grid_category_location_01",
           "capability_id": "TG_C03",
-          "capability": "图像区域语义定位",
+          "capability": "Grid-based semantic localization",
           "capability_en": "Grid-based semantic localization",
           "question_type": "grounding_choice",
           "question_type_en": "Semantic grounding in a grid",
           "difficulty": "medium",
-          "question_original": "如果只在 A-I 区域中选择一个，groundembankment 区域 最集中在哪一区域？",
+          "question_original": "If choosing one cell from A–I, in which cell is the ground-embankment region most concentrated?",
           "question_en": "If choosing one cell from A–I, in which cell is the ground-embankment region most concentrated?",
           "choices_original": [
-            "A. 标注区域 D",
-            "B. 标注区域 F",
-            "C. 标注区域 E",
-            "D. 标注区域 A"
+            "A. Grid cell D",
+            "B. Grid cell F",
+            "C. Grid cell E",
+            "D. Grid cell A"
           ],
           "choices_en": [
             "A. Grid cell D",
@@ -1154,7 +1154,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Grid cell A"
           ],
           "answer_raw": "B",
-          "answer_display_original": "B. 标注区域 F",
+          "answer_display_original": "B. Grid cell F",
           "answer_display_en": "B. Grid cell F",
           "images": [
             {
@@ -1182,18 +1182,18 @@ window.BENCHFORGE_SHOWCASE = {
         {
           "id": "TG_000007_JapaneseAlley_P0000_000792_TG_C06_multi_view_choice_multiview_category_area_08",
           "capability_id": "TG_C06",
-          "capability": "多视角语义一致性",
+          "capability": "Semantic comparison across synchronized views",
           "capability_en": "Semantic comparison across synchronized views",
           "question_type": "multi_view_choice",
           "question_type_en": "Multi-view area comparison",
           "difficulty": "hard",
-          "question_original": "请从标注视图中选择 sign 区域 占比最高的一项。",
+          "question_original": "Which labeled view shows the largest visible sign region?",
           "question_en": "Which labeled view shows the largest visible sign region?",
           "choices_original": [
-            "A. 标注视图 V",
-            "B. 标注视图 W",
-            "C. 标注视图 X",
-            "D. 标注视图 Y"
+            "A. View V",
+            "B. View W",
+            "C. View X",
+            "D. View Y"
           ],
           "choices_en": [
             "A. View V",
@@ -1202,7 +1202,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. View Y"
           ],
           "answer_raw": "C",
-          "answer_display_original": "C. 标注视图 X",
+          "answer_display_original": "C. View X",
           "answer_display_en": "C. View X",
           "images": [
             {
@@ -1251,17 +1251,17 @@ window.BENCHFORGE_SHOWCASE = {
         {
           "id": "TG_000012_Downtown_P0000_000285_TG_C07_temporal_choice_trajectory_stage_interval_05",
           "capability_id": "TG_C07",
-          "capability": "轨迹顺序与路径结构",
+          "capability": "Trajectory order and route structure",
           "capability_en": "Trajectory order and route structure",
           "question_type": "temporal_choice",
           "question_type_en": "Trajectory-stage classification",
           "difficulty": "simple",
-          "question_original": "观察 S-G 轨迹，A 属于哪个阶段区间？",
+          "question_original": "Along the S-to-G trajectory, which stage interval contains point A?",
           "question_en": "Along the S-to-G trajectory, which stage interval contains point A?",
           "choices_original": [
-            "A. 中段",
-            "B. 前段",
-            "C. 后段"
+            "A. Middle stage",
+            "B. Early stage",
+            "C. Late stage"
           ],
           "choices_en": [
             "A. Middle stage",
@@ -1269,7 +1269,7 @@ window.BENCHFORGE_SHOWCASE = {
             "C. Late stage"
           ],
           "answer_raw": "B",
-          "answer_display_original": "B. 前段",
+          "answer_display_original": "B. Early stage",
           "answer_display_en": "B. Early stage",
           "images": [
             {
@@ -1290,17 +1290,17 @@ window.BENCHFORGE_SHOWCASE = {
         {
           "id": "TG_000106_OldIndustrialCity_P0000_000201_TG_C08_single_choice_motion_turn_choice_09",
           "capability_id": "TG_C08",
-          "capability": "运动趋势与朝向变化",
+          "capability": "Motion trend and heading change",
           "capability_en": "Motion trend and heading change",
           "question_type": "single_choice",
           "question_type_en": "Trajectory turn direction",
           "difficulty": "medium",
-          "question_original": "观察轨迹方向变化，这段路径主要是在向哪边转？",
+          "question_original": "Observe the change in trajectory direction. Which way does this path mainly turn?",
           "question_en": "Observe the change in trajectory direction. Which way does this path mainly turn?",
           "choices_original": [
-            "A. 基本直行",
-            "B. 主要向右转",
-            "C. 主要向左转"
+            "A. Mostly straight",
+            "B. Mainly turns right",
+            "C. Mainly left"
           ],
           "choices_en": [
             "A. Mostly straight",
@@ -1308,7 +1308,7 @@ window.BENCHFORGE_SHOWCASE = {
             "C. Mainly left"
           ],
           "answer_raw": "B",
-          "answer_display_original": "B. 主要向右转",
+          "answer_display_original": "B. Mainly turns right",
           "answer_display_en": "B. Mainly turns right",
           "images": [
             {
@@ -1336,18 +1336,18 @@ window.BENCHFORGE_SHOWCASE = {
         {
           "id": "UAV_007453_img_2646_UAV_C08_marked_object_choice_marked_category_choice_05",
           "capability_id": "UAV_C08",
-          "capability": "类别约束下的对象选择与匹配",
+          "capability": "Category matching for a marked object",
           "capability_en": "Category matching for a marked object",
           "question_type": "marked_object_choice",
           "question_type_en": "Marked-object classification",
           "difficulty": "simple",
-          "question_original": "请判断标注物体 A 是什么类别。",
+          "question_original": "Select the category of labeled object A from the options.",
           "question_en": "Select the category of labeled object A from the options.",
           "choices_original": [
-            "A. wind turbine",
-            "B. building",
-            "C. track",
-            "D. barrier"
+            "A. Wind turbine",
+            "B. Building",
+            "C. Track",
+            "D. Barrier"
           ],
           "choices_en": [
             "A. Wind turbine",
@@ -1356,7 +1356,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Barrier"
           ],
           "answer_raw": "C",
-          "answer_display_original": "C. track",
+          "answer_display_original": "C. Track",
           "answer_display_en": "C. Track",
           "images": [
             {
@@ -1384,18 +1384,18 @@ window.BENCHFORGE_SHOWCASE = {
         {
           "id": "UAV_005797_img_2718_UAV_C08_marked_object_choice_marked_category_choice_07",
           "capability_id": "UAV_C08",
-          "capability": "类别约束下的对象选择与匹配",
+          "capability": "Category matching for a marked object",
           "capability_en": "Category matching for a marked object",
           "question_type": "marked_object_choice",
           "question_type_en": "Marked-object classification",
           "difficulty": "simple",
-          "question_original": "从候选类别中选出标注物体 A 的类别。",
+          "question_original": "Choose the category of labeled object A.",
           "question_en": "Choose the category of labeled object A.",
           "choices_original": [
-            "A. lane",
-            "B. car",
-            "C. motorcycle",
-            "D. person"
+            "A. Lane",
+            "B. Car",
+            "C. Motorcycle",
+            "D. Person"
           ],
           "choices_en": [
             "A. Lane",
@@ -1404,7 +1404,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Person"
           ],
           "answer_raw": "B",
-          "answer_display_original": "B. car",
+          "answer_display_original": "B. Car",
           "answer_display_en": "B. Car",
           "images": [
             {
@@ -1432,23 +1432,23 @@ window.BENCHFORGE_SHOWCASE = {
         {
           "id": "UAV_002782_img_1412_UAV_C03_grounding_choice_object_grid_region_01",
           "capability_id": "UAV_C03",
-          "capability": "图像平面位置与区域定位",
+          "capability": "Image-plane localization",
           "capability_en": "Image-plane localization",
           "question_type": "grounding_choice",
           "question_type_en": "Spatial grounding",
           "difficulty": "simple",
-          "question_original": "从九宫格选项中选出标注物体 A 的位置。",
+          "question_original": "Which grid cell contains marked object A?",
           "question_en": "Which grid cell contains marked object A?",
           "choices_original": [
-            "A. 左上",
-            "B. 上中",
-            "C. 右上",
-            "D. 左中",
-            "E. 中心",
-            "F. 右中",
-            "G. 左下",
-            "H. 下中",
-            "I. 右下"
+            "A. Top-left",
+            "B. Top-center",
+            "C. Top-right",
+            "D. Middle-left",
+            "E. Center",
+            "F. Middle-right",
+            "G. Bottom-left",
+            "H. Bottom-center",
+            "I. Bottom-right"
           ],
           "choices_en": [
             "A. Top-left",
@@ -1462,7 +1462,7 @@ window.BENCHFORGE_SHOWCASE = {
             "I. Bottom-right"
           ],
           "answer_raw": "E",
-          "answer_display_original": "E. 中心",
+          "answer_display_original": "E. Center",
           "answer_display_en": "E. Center",
           "images": [
             {
@@ -1490,18 +1490,18 @@ window.BENCHFORGE_SHOWCASE = {
         {
           "id": "UAV_000005_img_3206_UAV_C04_single_choice_largest_area_06",
           "capability_id": "UAV_C04",
-          "capability": "可见面积与显著尺度",
+          "capability": "Visible area and apparent scale",
           "capability_en": "Visible area and apparent scale",
           "question_type": "single_choice",
           "question_type_en": "Largest visible area",
           "difficulty": "medium",
-          "question_original": "哪个标注框对应的实例可见区域最多？",
+          "question_original": "Which labeled instance occupies the largest visible area?",
           "question_en": "Which labeled instance occupies the largest visible area?",
           "choices_original": [
-            "A. 标注物体 A",
-            "B. 标注物体 B",
-            "C. 标注物体 C",
-            "D. 标注物体 D"
+            "A. Marked object A",
+            "B. Marked object B",
+            "C. Marked object C",
+            "D. Marked object D"
           ],
           "choices_en": [
             "A. Marked object A",
@@ -1510,7 +1510,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Marked object D"
           ],
           "answer_raw": "C",
-          "answer_display_original": "C. 标注物体 C",
+          "answer_display_original": "C. Marked object C",
           "answer_display_en": "C. Marked object C",
           "images": [
             {
@@ -1538,18 +1538,18 @@ window.BENCHFORGE_SHOWCASE = {
         {
           "id": "UAV_007691_img_5216_UAV_C07_matching_boundary_side_matching_04",
           "capability_id": "UAV_C07",
-          "capability": "框几何形状与图像边界关系",
+          "capability": "Bounding-box geometry and image-boundary relations",
           "capability_en": "Bounding-box geometry and image-boundary relations",
           "question_type": "matching",
           "question_type_en": "Nearest image edge matching",
           "difficulty": "hard",
-          "question_original": "按标注框到图像边界的距离完成匹配。",
+          "question_original": "Match each labeled object to its nearest image edge.",
           "question_en": "Match each labeled object to its nearest image edge.",
           "choices_original": [
-            "A. 左边缘",
-            "B. 右边缘",
-            "C. 上边缘",
-            "D. 下边缘"
+            "A. Left edge",
+            "B. Right edge",
+            "C. Top edge",
+            "D. Bottom edge"
           ],
           "choices_en": [
             "A. Left edge",
@@ -1558,7 +1558,7 @@ window.BENCHFORGE_SHOWCASE = {
             "D. Bottom edge"
           ],
           "answer_raw": "{\"A\":\"B\",\"B\":\"D\",\"C\":\"C\"}",
-          "answer_display_original": "A → 右边缘；B → 下边缘；C → 上边缘",
+          "answer_display_original": "A → right edge; B → bottom edge; C → top edge",
           "answer_display_en": "A → right edge; B → bottom edge; C → top edge",
           "images": [
             {
@@ -1586,19 +1586,19 @@ window.BENCHFORGE_SHOWCASE = {
         {
           "id": "UAV_000313_img_5188_UAV_C01_multi_choice_category_visible_multi_05",
           "capability_id": "UAV_C01",
-          "capability": "可见类别识别",
+          "capability": "Visible object-category recognition",
           "capability_en": "Visible object-category recognition",
           "question_type": "multi_choice",
           "question_type_en": "Visible-category selection",
           "difficulty": "medium",
-          "question_original": "从候选项中选择当前图像中可见的物体类别，可多选。",
+          "question_original": "Which object categories are visible in this aerial image? Select all that apply.",
           "question_en": "Which object categories are visible in this aerial image? Select all that apply.",
           "choices_original": [
-            "A. door",
-            "B. roof",
-            "C. boat",
-            "D. bridge",
-            "E. trees"
+            "A. Door",
+            "B. Roof",
+            "C. Boat",
+            "D. Bridge",
+            "E. Trees"
           ],
           "choices_en": [
             "A. Door",
@@ -1608,7 +1608,7 @@ window.BENCHFORGE_SHOWCASE = {
             "E. Trees"
           ],
           "answer_raw": "[\"B\",\"C\",\"E\"]",
-          "answer_display_original": "B. roof；C. boat；E. trees",
+          "answer_display_original": "B. Roof; C. Boat; E. Trees",
           "answer_display_en": "B. Roof; C. Boat; E. Trees",
           "images": [
             {

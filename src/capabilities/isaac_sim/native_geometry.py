@@ -4,6 +4,13 @@ import hashlib
 from pathlib import Path
 import numpy as np
 
+from capabilities.scene_authoring.geometry.usd_measurements import (
+    SUPPORT_SAMPLING_REVISION as SUPPORT_SAMPLING_REVISION,
+    _collision_points as _collision_points,
+    measure_mount_surfaces as measure_mount_surfaces,
+    measure_support_surfaces as measure_support_surfaces,
+)
+
 
 class NativeAssetGeometryError(ValueError):
     """Missing exported native geometry or colliders that scene layout cannot repair."""
@@ -25,7 +32,7 @@ class NativeAssetGeometryError(ValueError):
         super().__init__("Native asset requires measured geometry and enabled colliders: " + identity)
 
 
-# 从原生导出中提取完整实体边界，拒绝用目录尺寸包络或截断数组替代测量。
+# Extract complete entity boundaries from native exports, rejecting directory size envelopes or truncated arrays as substitutes for measurement.
 def exported_entities(source, declared):
     """No catalog envelopes or truncated inspection arrays certify native bounds."""
     from pxr import Usd, UsdGeom, UsdPhysics
@@ -42,7 +49,12 @@ def exported_entities(source, declared):
         root = stage.GetPrimAtPath(entity["prim_path"])
         if not root:
             raise ValueError("Native export omitted entity: " + identity)
-        boxes, colliders = [], []
+        root_matrix = np.asarray(transforms.GetLocalToWorldTransform(root), dtype=float)
+        axis_lengths = np.linalg.norm(root_matrix[:3, :3], axis=1)
+        axes = root_matrix[:3, :3] / axis_lengths[:, None] if np.all(axis_lengths > 0) else None
+        if axes is not None and not np.allclose(axes @ axes.T, np.eye(3), atol=1e-8, rtol=0):
+            axes = None
+        boxes, oriented_boxes, colliders = [], [], []
         for prim in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
             if (
                 prim.HasAPI(UsdPhysics.CollisionAPI)
@@ -74,6 +86,9 @@ def exported_entities(source, declared):
                 raise ValueError("Native geometry has no finite points: " + str(prim.GetPath()))
             world = points @ matrix[:3, :3] + matrix[3, :3]
             boxes.append((world.min(axis=0), world.max(axis=0)))
+            if axes is not None:
+                coordinates = world @ axes.T
+                oriented_boxes.append((coordinates.min(axis=0), coordinates.max(axis=0)))
         if not boxes or not colliders:
             raise NativeAssetGeometryError(identity, geometry_present=bool(boxes),
                                            colliders_present=bool(colliders))
@@ -85,7 +100,7 @@ def exported_entities(source, declared):
             raise ValueError("Native asset bounds must have finite positive extent: " + identity)
         results[identity] = {
             **entity,
-            "world_transform": np.asarray(transforms.GetLocalToWorldTransform(root)).tolist(),
+            "world_transform": root_matrix.tolist(),
             "world_transform_convention": "USD row-vector matrix; translation in last row; local to world meters",
             "world_aabb": {"min": low.tolist(), "max": high.tolist()},
             "current_center": ((low + high) / 2).tolist(),
@@ -98,4 +113,12 @@ def exported_entities(source, declared):
                 "parts": len(boxes),
             },
         }
+        if oriented_boxes:
+            oriented_low = np.min([row[0] for row in oriented_boxes], axis=0)
+            oriented_high = np.max([row[1] for row in oriented_boxes], axis=0)
+            results[identity]["world_obb"] = {
+                "center": (((oriented_low + oriented_high) / 2) @ axes).tolist(),
+                "half_extents": ((oriented_high - oriented_low) / 2).tolist(),
+                "axes": axes.tolist(),
+            }
     return results

@@ -11,7 +11,7 @@ from threading import RLock
 from typing import NamedTuple
 
 
-# 递归把公开标定中的字典与列表冻结为稳定可哈希值。
+# Recursively freeze dictionaries and lists in public calibration into stable hashable values.
 def freeze_public_value(value):
     if isinstance(value, dict):
         return tuple(sorted((key, freeze_public_value(item)) for key, item in value.items()))
@@ -20,7 +20,7 @@ def freeze_public_value(value):
     return value
 
 
-# 使用全部有效重建输入、公开文件版本和参考传感器构造几何缓存键。
+# Construct geometric cache keys using all valid reconstruction inputs, public file versions, and reference sensors.
 def public_geometry_key(card, frames, local_axes, label, asset_version):
     """Use every effective reconstruction input and the actual reference sensor."""
     reference = frames[0] if frames else {}
@@ -58,7 +58,7 @@ class GeometryResult(NamedTuple):
     point_count: int
 
 
-# 将几何中心、尺寸和点数冻结为不可变结果，防止调用方修改缓存。
+# Freeze geometric center, dimensions, and point count as immutable results to prevent caller modification of cache.
 def freeze_geometry(geometry, point_count):
     return GeometryResult(tuple(float(value) for value in geometry['center']),
                           tuple(float(value) for value in geometry['size']),
@@ -67,20 +67,20 @@ def freeze_geometry(geometry, point_count):
 
 class PublicGeometryCache:
     """LRU of immutable results, bounded by entries and conservative Python size."""
-    # 建立同时受条目数和估计字节数约束的线程安全几何缓存。
+    # Establish a thread-safe geometry cache constrained by both entry count and estimated byte size.
     def __init__(self, max_entries=128, max_bytes=2*1024*1024):
         self.max_entries, self.max_bytes = max_entries, max_bytes
         self.values = OrderedDict()
         self.bytes = self.hits = self.misses = 0
         self.lock = RLock()
 
-    # 递归估算不可变缓存键和值占用的Python对象内存。
+    # Recursively estimate Python object memory usage for immutable cache keys and values.
     @staticmethod
     def _weight(value):
         return sys.getsizeof(value) + (sum(PublicGeometryCache._weight(part) for part in value)
                                       if isinstance(value, tuple) else 0)
 
-    # 优先复用几何结果，未命中时加载并按最近使用顺序淘汰超限条目。
+    # Prioritize reuse of geometric results; on miss, load and evict excess entries by least-recently-used order.
     def load(self, key, loader):
         with self.lock:
             if key in self.values:
@@ -102,7 +102,7 @@ class PublicGeometryCache:
                 self.bytes -= removed
         return result
 
-    # 在锁内返回几何缓存容量、内存估算及命中统计。
+    # Return geometry cache capacity, memory estimates, and hit statistics within the lock.
     def stats(self):
         with self.lock:
             return {'entries': len(self.values), 'bytes': self.bytes,

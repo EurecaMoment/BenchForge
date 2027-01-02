@@ -7,9 +7,9 @@ import {launchEnvironmentOf} from '@deepseek-ai/dsh-launch-environment';
 import {loadServiceConfig, createServiceClient} from '../tools/scene/service_client.mjs';
 import {waitWithSignal} from '../runtime/cancellation.mjs';
 
-/** 对可序列化身份或内容计算 SHA-256 摘要，生成稳定的宿主或索引标识。 */
+/** Compute SHA-256 digests for serializable identities or content to generate stable host or index identifiers. */
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-/** 构造带会话查询错误码的服务异常。 */
+/** Construct a service exception with a session query error code. */
 const failure = (message, code) => new SessionQueryError(message, 'SESSION_QUERY_' + code);
 
 /** Official exact-read/restore behavior with a PostgreSQL search read model. */
@@ -17,23 +17,24 @@ export default class PostgresSessionQuery extends SessionQueryEngine {
   static inject = ['sessions', 'sessionPersistence'];
   static Config = Schema.object({productionConfig: Schema.string().required()});
 
-  /** 建立数据库会话查询服务，持有宿主身份、索引版本和统一取消寿命。 */
+  /** Establish a database session query service, holding host identity, index version, and unified cancellation lifetime. */
   constructor(ctx, config) {
     super(ctx);
     this.owner = ctx;
     this.revisions = new Map();
+    this.documents = new Map();
     this.queue = Promise.resolve();
     this.lifetime = new AbortController();
     ctx.effect(() => () => this.lifetime.abort(), 'postgres-session-query');
     const environment = launchEnvironmentOf(ctx);
     this.hostId = digest(environment.get('DSH_HOME')?.value || path.resolve(config.productionConfig));
-    this.client = /** 按需建立后端服务客户端；连接失败后清除缓存以允许后续重试。 */ () => this.service ||= loadServiceConfig(config.productionConfig, {
-      /** 从宿主启动时保存的环境快照解析服务配置引用。 */
+    this.client = /** Establish backend service clients on demand; clear the cache after connection failure to allow subsequent retries. */ () => this.service ||= loadServiceConfig(config.productionConfig, {
+      /** Parse service config references from environment snapshot saved at host startup. */
       getEnvironmentValue: name => environment.get(name)?.value,
     }).then(createServiceClient).catch(error => { this.service = null; throw error; });
   }
 
-  /** 仅为版本变化的会话重建事件搜索文档，并记录实际索引的不可变观察版本。 */
+  /** Rebuild event search documents only for sessions with version changes, recording the immutable observation version actually indexed. */
   async synchronize(records, signal) {
     const service = await this.client(), versions = [];
     for (const record of records) {
@@ -44,7 +45,18 @@ export default class PostgresSessionQuery extends SessionQueryEngine {
         const observation = await this.observeSession(id, {signal, projectionMode: 'none'});
         try {
           const documents = buildSessionEventSearchDocuments(id, observation.events);
-          await service('/session-search/replace', {host_id: this.hostId, session_id: id, documents}, signal);
+          // Fold the complete native surface so replacements also update earlier
+          // sequences. Transfer only changed search documents after the first cut.
+          const prior = this.documents.get(id);
+          const next = new Map(documents.map(row => [row.seq, JSON.stringify(row)]));
+          const changed = prior ? documents.filter(row => prior.get(row.seq) !== next.get(row.seq)) : documents;
+          const removed = prior ? [...prior.keys()].filter(seq => !next.has(seq)) : [];
+          if (!prior || changed.length || removed.length)
+            await service('/session-search/replace', {host_id: this.hostId, session_id: id,
+              documents: changed, ...(prior ? {incremental: true, removed_seqs: removed} : {})}, signal);
+          this.documents.delete(id);
+          this.documents.set(id, next);
+          if (this.documents.size > 16) this.documents.delete(this.documents.keys().next().value);
           // Use the immutable cut actually indexed, never a later live revision.
           this.revisions.set(id, observation.source === 'live' ? 'live:' + (observation.cursor + 1) : JSON.stringify(observation.revision));
           record.header = structuredClone(observation.header);
@@ -55,7 +67,7 @@ export default class PostgresSessionQuery extends SessionQueryEngine {
     return digest(versions.sort(([a], [b]) => a.localeCompare(b)));
   }
 
-  /** 将索引协调和查询放入同一串行代际，限制查询时长并保留原生取消语义。 */
+  /** Place index coordination and queries in the same serial generation; limit query duration and preserve native cancellation semantics. */
   async search(request, exec = {}, grouped) {
     const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(30000), ...(exec.signal ? [exec.signal] : [])]);
     // Keep reconcile + query as one generation. Callers can cancel even while queued.
@@ -69,7 +81,7 @@ export default class PostgresSessionQuery extends SessionQueryEngine {
     }
   }
 
-  /** 校验查询及筛选范围，同步授权会话的索引后读取一页搜索结果。 */
+  /** Validate queries and filter scopes, synchronize the authorized session's index, then read one page of search results. */
   async searchPage(request, signal, grouped) {
     signal.throwIfAborted();
     const query = typeof request.query === 'string' ? request.query.trim() : '', limit = request.limit ?? 30;
@@ -100,8 +112,28 @@ export default class PostgresSessionQuery extends SessionQueryEngine {
     };
   }
 
-  /** 执行按会话分组的搜索，复用统一索引与权限校验流程。 */
+  /** Rebuild the read model from native logs without starting any Agent. */
+  async rebuildIndex({sessionIds, limit = 25} = {}, exec = {}) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100)
+      throw failure('Index batch limit must be between 1 and 100', 'INVALID_LIMIT');
+    if (sessionIds !== undefined && (!Array.isArray(sessionIds) ||
+        sessionIds.some(id => typeof id !== 'string') || new Set(sessionIds).size !== sessionIds.length))
+      throw failure('Index sessions must be distinct native IDs', 'INVALID_FILTER');
+    const signal = AbortSignal.any([this.lifetime.signal, ...(exec.signal ? [exec.signal] : [])]);
+    const task = this.queue.catch(() => {}).then(async () => {
+      signal.throwIfAborted();
+      const records = await this.filterSessions(sessionIds ? [{kind: 'id', values: sessionIds}] : [], signal);
+      const batch = records.slice(0, limit);
+      await this.synchronize(batch, signal);
+      return {indexed_sessions: batch.map(row => row.header.id),
+        remaining_session_ids: records.slice(limit).map(row => row.header.id)};
+    });
+    this.queue = task.catch(() => {});
+    return waitWithSignal(task, signal);
+  }
+
+  /** Execute session-grouped searches, reusing unified indexing and permission validation flows. */
   searchSessions(request, exec) { return this.search(request, exec, true); }
-  /** 搜索具体会话事件，返回未按会话聚合的匹配项。 */
+  /** Search specific session events, returning matches not aggregated by session. */
   searchEvents(request, exec) { return this.search(request, exec, false); }
 }

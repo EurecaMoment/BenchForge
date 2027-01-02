@@ -4,7 +4,7 @@ import json
 import shutil
 import zipfile
 import uuid
-import threading
+from storage.file_lock import file_lock
 from pathlib import Path
 from types import SimpleNamespace
 from service_access.runtime_config import environment_value
@@ -20,14 +20,12 @@ from service_access.request_context import RunContext
 from service_access.request_context import check_cancelled
 from capabilities.scene_authoring.validation.policy import resolve_execution_mode
 from capabilities.dataset_authoring.scene_capture.product_diagnostics import collection_diagnostics as _collection_diagnostics
-from capabilities.dataset_authoring.scene_capture.product_packaging import capture_file as _capture_file
 from capabilities.dataset_authoring.scene_capture.product_packaging import package_capture as _package_capture
 
 
-_PUBLISH_LOCK=threading.Lock()
 
 
-# 只按中心标记所需空间筛选候选，保留原始几何和真值并记录筛除原因。
+# Filter candidates solely based on the space required by center markers, preserving original geometry and ground truth while recording exclusion reasons.
 def filter_readable_candidates(pairs):
     """Keep geometry and GT untouched; require room around the center marker.
 
@@ -66,28 +64,28 @@ def filter_readable_candidates(pairs):
                        'Visual item review still applies; review decisions are model opinions, not benchmark certification.']}
 
 
-# 先验证场景验收与交付合同，再原子发布完整数据版本并保留失败导出供审计。
-def produce(directory,split='dev',intent=None,*,stop=None,context=None):
+# First verify scene acceptance and delivery contracts, then atomically publish the complete data version and retain failed exports for audit.
+def produce(directory,purpose='evaluation',intent=None,*,stop=None,context=None,model=None):
     """Commit a complete release atomically; keep partial export attempts for audit."""
     intent = intent or {}
     requested_mode = intent.get('execution_mode')
-    execution_mode = resolve_execution_mode(requested_mode)
+    resolve_execution_mode(requested_mode)
     policy_mode = (
         requested_mode
         if requested_mode is not None or environment_value('BENCHFORGE_EXECUTION_MODE') is not None
         else None
     )
-    quantity_contract = validate_quantity_contract(intent.get('quantity_contract', 'best_effort'))
+    validate_quantity_contract(intent.get('quantity_contract', 'best_effort'))
     check_cancelled(stop, 'product export')
     from capabilities.scene_authoring.validation.acceptance import require_accepted
     require_accepted(directory.parent.parent,directory,policy_mode)
-    if split not in {'dev','train'}:raise ValueError('split must be dev or train')
+    if purpose not in {'evaluation','training'}:raise ValueError('purpose must be evaluation or training')
     published=directory/'release'
-    with _PUBLISH_LOCK:
+    with file_lock(directory / '.release.lock'):
         receipt=published/'complete.json'
         if receipt.exists():
             summary=json.loads(receipt.read_text(encoding='utf-8'))
-            if summary['split']!=split:raise ValueError('Completed release split is immutable; use its original split')
+            if summary['purpose']!=purpose:raise ValueError('Completed release purpose is immutable')
             if summary['accepted']<1:raise ValueError('Existing empty release is not a usable dataset; retain it for inspection')
             return summary
         if published.exists():
@@ -97,10 +95,11 @@ def produce(directory,split='dev',intent=None,*,stop=None,context=None):
         summary=_produce(
             directory,
             attempt,
-            split,
+            purpose,
             intent,
             stop=stop,
             context=context,
+            model=model,
         )
         check_cancelled(stop, 'release finalization')
         write_json(attempt/'complete.json',summary)
@@ -111,7 +110,7 @@ def produce(directory,split='dev',intent=None,*,stop=None,context=None):
         return summary
 
 
-# 从采集帧生成确定性的空间题目候选，暂不渲染标记图像。
+# Generate deterministic spatial question candidates from collection frames, deferring marker image rendering.
 def _question_candidates(capture,frames,target):
     pairs=[]
     sources={f['frame_id']:capture/f['image'] for f in frames}
@@ -122,7 +121,7 @@ def _question_candidates(capture,frames,target):
     return pairs
 
 
-# 为选中候选绘制题目图像，并保留原候选记录供诊断。
+# Draw question images for selected candidates and retain original candidate records for diagnostics.
 def _render_question_images(directory,capture,frames,pairs):
     sources={f['frame_id']:capture/f['image'] for f in frames}
     selected=[]
@@ -135,17 +134,8 @@ def _render_question_images(directory,capture,frames,pairs):
     return selected
 
 
-# 先筛选可读且覆盖多样的候选，再生成题目标记图像。
-def _select_question_images(directory,capture,frames,target):
-    """Select eligible unchanged candidates before writing question overlays."""
-    pairs=_question_candidates(capture,frames,target)
-    eligible,_=filter_readable_candidates(pairs)
-    selected=_render_question_images(directory,capture,frames,select_diverse(eligible,target))
-    return pairs,selected
-
-
-# 在有限审查预算内选择、渲染和审查题目，输出公开题目、私有答案及诊断报告。
-def _produce(directory,release,split,intent,*,stop=None,context=None):
+# Select, render, and review questions within a limited review budget, outputting public questions, private answers, and diagnostic reports.
+def _produce(directory,release,purpose,intent,*,stop=None,context=None,model=None):
     intent = intent or {}
     target = intent.get('target_items', 24)
     quantity_contract = validate_quantity_contract(intent.get('quantity_contract', 'best_effort'))
@@ -162,7 +152,7 @@ def _produce(directory,release,split,intent,*,stop=None,context=None):
     pool=select_diverse(eligible,review_budget)
     selected=[];cursor=0;batch_index=0
     public=[];authority=[];reviews=[]
-    # 把当前导出尝试、候选池和审查预算状态持久化，便于审计未完成选择。
+    # Persist the current export attempt, candidate pool, and review budget status to facilitate auditing of incomplete selections.
     def save_selection(state):
         selection.update({
             'export_attempt': release.name,
@@ -188,20 +178,20 @@ def _produce(directory,release,split,intent,*,stop=None,context=None):
         batch=_render_question_images(release,capture,evidence['frames'],pool[cursor:cursor+batch_count])
         cursor+=len(batch);selected.extend(batch)
         author_input=[{k:row[k] for k in ('item_id','question','options','task_contract')} for row,_ in batch]
-        authored=completion('你为人类撰写空间智能题目。下面每题的实体字母、可见标注框中心、关系方向、排序/单选要求是结构化任务语义，不得改变。仅润色表达，避免冗长机械化，保留作答依据与选项语义。不要猜答案。返回JSON {"items":[{"item_id":string,"question":string}]}。'+json.dumps(author_input,ensure_ascii=False),release/'model_calls'/f'item_author_{batch_index}',max_tokens=5000,stop=stop,context=run_context)
+        authored=completion('You are writing spatial intelligence questions for humans. The entity letters, visible annotation box centers, relationship directions, and sorting/single-choice requirements in each question below constitute structured task semantics and must not be changed. Only polish the expression to avoid verbosity and mechanical tone, preserving answer basis and option semantics. Do not guess answers. Return JSON with English text fields: {"items":[{"item_id":string,"question":string}]}.'+json.dumps(author_input,ensure_ascii=False),release/'model_calls'/f'item_author_{batch_index}',max_tokens=5000,stop=stop,context=run_context,model=model)
         wording={item['item_id']:item['question'] for item in authored.get('items',[]) if isinstance(item.get('question'),str)}
         batch_index+=1
         for row,record in batch:
             check_cancelled(stop, 'question review')
             original=row['question'];row['question']=wording.get(row['item_id'],original)
-            prompt='你是独立审题者。只依据给出的图片判断下面题目是否目标明确、标记对应正确、可以从图片作答、表达自然，同时检查改写是否保持原始题目语义（对象、方向、中心点定义、排序/单选）。不要给答案或改变GT。返回JSON {"valid":boolean,"issues":[string],"quality":1到5}。原始语义题目：'+original+'。待审题目：'+json.dumps({k:row[k] for k in ('question','options','answer_type')},ensure_ascii=False)
-            review=completion(prompt,release/'model_calls'/f'item_review_{len(reviews)}',[row['image']],2048,stop=stop,context=run_context)
+            prompt='You are an independent question reviewer. Based solely on the provided image, determine if the question is clear, labels correspond correctly, it is answerable from the image, and the expression is natural. Also check if the rewrite preserves the original semantics (objects, direction, center point definition, sorting/single-choice). Do not provide answers or change the GT. Return JSON with English text fields: {"valid":boolean,"issues":[string],"quality":integer from 1 to 5}. Original semantic question:'+original+'. Pending review question:'+json.dumps({k:row[k] for k in ('question','options','answer_type')},ensure_ascii=False)
+            review=completion(prompt,release/'model_calls'/f'item_review_{len(reviews)}',[row['image']],2048,stop=stop,context=run_context,model=model)
             reviews.append({**review,'item_id':row['item_id']})
             if review.get('valid') is True:
                 item={k:row[k] for k in ('item_id','template_id','question','options','answer_type','task_contract','scoring')}
                 media=release/'images';media.mkdir(exist_ok=True)
                 shutil.copy2(row['image'],media/Path(row['image']).name)
-                item['image']='images/'+Path(row['image']).name;item['split']=split
+                item['image']='images/'+Path(row['image']).name
                 public.append(item)
                 authority.append({'item_id':row['item_id'],'answer':row['answer'],'derivation':row['derivation'],'evidence':row['provenance'],'truth_domain':'synthetic_world','GT_writer':'benchforge_backend.spatial_tasks.generate_spatial'})
             save_selection('reviewing')
@@ -209,11 +199,11 @@ def _produce(directory,release,split,intent,*,stop=None,context=None):
     save_selection('target_reached' if len(public)>=target else ('review_budget_exhausted' if len(reviews)>=review_budget else 'candidate_pool_exhausted'))
     write_json(release/'model_bundle.json',public);write_json(release/'authority_bundle.json',authority)
     write_json(release/'item_reviews.json',reviews)
-    if split=='train':
+    if purpose=='training':
         answers={a['item_id']:a['answer'] for a in authority}
         with (release/'sft.jsonl').open('w',encoding='utf8') as out:
             for p in public:out.write(json.dumps({'messages':[{'role':'user','content':p['question']+' '+json.dumps(p['options'],ensure_ascii=False)},{'role':'assistant','content':json.dumps(answers[p['item_id']],ensure_ascii=False)}],'images':[p['image']],'source_item_id':p['item_id']},ensure_ascii=False)+'\n')
-    summary={'candidates_reviewed':len(selected),'templates':sorted({p['template_id'] for p in public}),'frames':len(evidence['frames']),'split':split,'purpose':'training_sft' if split=='train' else 'development_benchmark','robot_trajectories':False,'quality_grade':'pilot','source':'native_isaac','scene_family':intent.get('scene_family',directory.parent.name),'harness_reused':'spatial_tasks.generate_spatial/select_diverse/render','all_items_semantically_reviewed':True}
+    summary={'candidates_reviewed':len(selected),'templates':sorted({p['template_id'] for p in public}),'frames':len(evidence['frames']),'purpose':purpose,'robot_trajectories':False,'quality_grade':'pilot','source':'native_isaac','scene_family':intent.get('scene_family',directory.parent.name),'harness_reused':'spatial_tasks.generate_spatial/select_diverse/render','all_items_semantically_reviewed':True}
     summary.update(delivery_status(len(public), target, quantity_contract))
     summary['execution_mode'] = execution_mode
     summary['run_context'] = run_context.to_dict() if run_context else None
@@ -246,7 +236,7 @@ def _produce(directory,release,split,intent,*,stop=None,context=None):
         for p in (release/'images').glob('*.png') if (release/'images').exists() else []:archive.write(p,p.relative_to(release))
     with zipfile.ZipFile(release/'authority_bundle.zip','w',zipfile.ZIP_DEFLATED) as archive:
         for name in ('authority_bundle.json','collection_report.json','item_reviews.json','data_selection.json'):archive.write(release/name,name)
-    if split=='train':
+    if purpose=='training':
         with zipfile.ZipFile(release/'training_bundle.zip','w',zipfile.ZIP_DEFLATED) as archive:
             archive.write(release/'sft.jsonl','sft.jsonl')
             for p in (release/'images').glob('*.png') if (release/'images').exists() else []:archive.write(p,p.relative_to(release))

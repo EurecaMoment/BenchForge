@@ -1,20 +1,20 @@
 """Pure mesh transform shared by planning previews and the desktop executor."""
 import math
 
-# 用变换的逆转置更新法线，保持非均匀缩放后的原始方向语义。
+# Update normals using the inverse transpose of the transform, preserving original direction semantics under non-uniform scaling.
 def transform_mesh_normals(normals, transform):
     """Apply the inverse transpose, preserving authored directions under scaling."""
     import numpy as np
     transformed = np.asarray(normals, dtype=np.float64) @ np.linalg.inv(np.asarray(transform)[:3, :3])
     return transformed / np.linalg.norm(transformed, axis=1, keepdims=True)
 
-# 校验命名参数是指定范围内的有限数字并转换为浮点数。
+# Validate named parameters as finite numbers within a specified range and convert to float.
 def _number(value,lo,hi,name):
     if type(value) not in (int,float) or not math.isfinite(value) or not lo<=value<=hi:
         raise ValueError('invalid '+name)
     return float(value)
 
-# 按声明坐标与旋转统一缩放源顶点，使其落在请求尺寸包络内并保持原形比例。
+# Uniformly scale source vertices according to declared coordinates and rotation to fit within the requested size envelope while preserving aspect ratio.
 def transform_mesh_geometry(vertices, requested_size, coordinate_frame, mesh_transform=None):
     """Preserve source shape with explicit rotation and a single scale factor.
 
@@ -45,8 +45,12 @@ def transform_mesh_geometry(vertices, requested_size, coordinate_frame, mesh_tra
     rotation=rz@ry@rx@basis
     oriented=vertices@rotation.T
     lo=oriented.min(axis=0);hi=oriented.max(axis=0);extent=hi-lo
-    if (extent<=1e-8).any():raise ValueError('degenerate generated mesh bounds')
-    scale=float(np.min(requested/extent));mid=(lo+hi)/2
+    # Planar surfaces retain zero thickness and constrain scale on their occupied axes.
+    occupied = extent > 1e-8
+    if occupied.sum() < 2 or (not occupied.all() and np.linalg.matrix_rank(oriented - lo, tol=1e-8) < 2):
+        raise ValueError('degenerate generated mesh bounds')
+    scale = float(np.min(requested[occupied] / extent[occupied]))
+    mid = (lo + hi) / 2
     transformed=(oriented-mid)*scale;actual=extent*scale
     transform_matrix=np.eye(4);transform_matrix[:3,:3]=rotation*scale;transform_matrix[:3,3]=-mid*scale
     return transformed,{

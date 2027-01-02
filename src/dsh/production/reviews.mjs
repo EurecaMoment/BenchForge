@@ -4,7 +4,7 @@ import {HarnessError} from '@deepseek-ai/dsh-error';
 import {createServiceClient, loadServiceConfig} from '../tools/scene/service_client.mjs';
 import {waitWithSignal} from '../runtime/cancellation.mjs';
 
-// 为连接恢复和有界退避预留同一总期限，调用者取消仍即时生效。
+// Reserve the same total deadline for connection recovery and bounded backoff; caller cancellation remains immediately effective.
 const defaultReviewReadTimeoutMs = 30000;
 export const reviewReadConfig = {
   productionConfig: Schema.string().default(''),
@@ -12,11 +12,11 @@ export const reviewReadConfig = {
 };
 
 /** Only committed backend state may authorize production. No local DB or approval cache. */
-/** 创建有超时和调用取消约束的复核只读接口，复用服务客户端并允许失败后重连。 */
+/** Create a read-only review interface with timeout and call cancellation constraints, reusing service clients and allowing reconnection after failure. */
 export function createStageReviewReader({productionConfig, reviewReadTimeoutMs=defaultReviewReadTimeoutMs,
   service, getEnvironmentValue}={}) {
   let client;
-  /** 调用服务读取指定或最新复核，校验返回状态并传播取消及读取错误。 */
+  /** Call the service to read the specified or latest review, validate the returned status, and propagate cancellation and read errors. */
   async function read(workspace, sessionId, reviewId, _now, callerSignal) {
     const signal=AbortSignal.any([AbortSignal.timeout(reviewReadTimeoutMs),...(callerSignal?[callerSignal]:[])]);
     signal.throwIfAborted();
@@ -40,18 +40,29 @@ export function createStageReviewReader({productionConfig, reviewReadTimeoutMs=d
       signal.throwIfAborted();
       if (value?.state==='none') return null;
       if (!value || typeof value.state!=='string' || !Number.isInteger(value.review_id))
-        throw new Error('Invalid stage review response');
+        throw new HarnessError('The stage review response does not satisfy its contract.',
+          'BENCHFORGE_REVIEW_INVALID_RESPONSE');
       return value;
     } catch(error) {
       signal.throwIfAborted();
+      if (error instanceof HarnessError) throw error;
+      if (error.status >= 400 && error.status < 500) {
+        const failure = new HarnessError('The stage review request was rejected: ' + error.message,
+          'BENCHFORGE_REVIEW_REQUEST_REJECTED', {cause: error});
+        failure.status = error.status;
+        throw failure;
+      }
+      if (error instanceof SyntaxError)
+        throw new HarnessError('The stage review response or configuration is invalid.',
+          'BENCHFORGE_REVIEW_INVALID_RESPONSE', {cause: error});
       throw new HarnessError('The BenchForge backend could not return the current stage review.',
         'BENCHFORGE_REVIEW_STORAGE_UNAVAILABLE',{cause:error});
     }
   }
   return {
-    /** 读取该工作区和会话当前最新的阶段复核。 */
+    /** Read the latest stage review for the current workspace and session. */
     latest:(workspace,sessionId,now=Date.now(),signal)=>read(workspace,sessionId,undefined,now,signal),
-    /** 按复核标识读取指定快照，保留调用方的取消信号。 */
+    /** Read specified snapshots by review ID; preserve the caller's cancellation signal. */
     byId:(workspace,sessionId,reviewId,now=Date.now(),signal)=>read(workspace,sessionId,reviewId,now,signal),
   };
 }

@@ -1,21 +1,19 @@
-/** 创建模板参考、运行详情、并行进度和生产阶段导航组件。 */
+/** Create template reference, run detail, parallel progress, and production stage navigation components. */
 export function createProgressComponents({React, helpers}) {
   const h = React.createElement;
-  const {status, button, card, empty, json, sceneName, questionText, planValue, planMarkdown,
-  planMarkdownView, planEditInstruction, table, select, initialState, initialDemand, sceneConstraint,
-  productionRequest, displayRef, filteredPage, useRecord, usePanelVisible, lifecycle,
-  productionProductsRevision, sceneStage, pipelineForStage, sceneForStage, progressSceneForStage,
-  registeredCollectionProgress, currentGeneration, sceneCollectionProgress, annotationProducts,
-  stageState, recordedStageState,
-  STAGES, PLAN_SECTIONS, PLAN_FIELDS, styles, dictionaries} = helpers;
-  /** 展示带搜索、能力筛选和分页的任务模板参考目录。 */
+  const {
+    status, button, card, empty, json, sceneName, table, select, lifecycle, sceneStage,
+    progressSceneForStage, currentGeneration, sceneCollectionProgress, annotationProducts,
+    stageState, completedPipelineStage, STAGES,
+  } = helpers;
+  /** Display a task template reference catalog with search, capability filtering, and pagination. */
   function TemplateCatalog({catalog, catalogQuery, setCatalogQuery, catalogPage, setCatalogPage,
     capability, setCapability, retry, t}) {
     return h('details', {'data-template-reference': true}, h('summary', null, t('templateCatalog')),
       h('small', {className: 'bfw-hint'}, t('catalogDesign')),
       h('div', {className: 'bfw-toolbar'},
         h('input', {className: 'bfw-input', 'aria-label': t('searchTemplates'), value: catalogQuery,
-          placeholder: t('searchTemplates'), /** 更新模板搜索词并返回第一页。 */ onChange: (e) => {setCatalogQuery(e.target.value); setCatalogPage(1);}}),
+          placeholder: t('searchTemplates'), /** Update template search terms and return the first page. */ onChange: (e) => {setCatalogQuery(e.target.value); setCatalogPage(1);}}),
         select(t('capability'), capability, (id) => {setCapability(id); setCatalogPage(1);},
           [['', t('all')], ...(catalog.value?.capabilities || []).map((id) => [id, id])])),
       catalog.loading ? empty(t('loading')) : catalog.error ? h('div', null,
@@ -30,7 +28,7 @@ export function createProgressComponents({React, helpers}) {
         h('span', null, catalogPage + ' / ' + (catalog.value?.pages || 1)),
         button(t('nextPage'), () => setCatalogPage(catalogPage + 1), {disabled: catalog.loading || !catalog.value || catalogPage >= catalog.value.pages})));
   }
-  /** 展示选中运行的状态、下一步、产物和修复记录。 */
+  /** Display the status, next steps, artifacts, and fix records of the selected run. */
   function RunDetails({record, t}) {
     if (!record) return empty(t('chooseRun'));
     const artifacts = record.artifacts || [];
@@ -61,8 +59,9 @@ export function createProgressComponents({React, helpers}) {
             h('p', null, t('repairScope') + ': ' + repair.scope),
             h('p', null, t('newRun') + ': ' + t(repair.requires_new_run ? 'yes' : 'no')))) : empty(t('noRepairs'))))));
   }
-  /** 综合当前生成任务和并行活动任务，确定界面应强调的实际执行阶段。 */
+  /** Determine the actual execution phase to emphasize in the UI by synthesizing current generation tasks and parallel active tasks. */
   function executionStage(viewed, states, running, parallelTasks = [], generation = null) {
+    if (STAGES.every(stage => states[stage.id] === 'completed')) return viewed;
     const generated = currentGeneration(generation);
     if (generated?.state === 'running' && generated.fresh) return STAGES.find((row) => row.id === 'S4');
     const active = parallelTasks.filter((row) => lifecycle(row.state) === 'running');
@@ -71,7 +70,7 @@ export function createProgressComponents({React, helpers}) {
       STAGES.find((row) => active.some((task) => task.stage === row.id)) ||
       STAGES.find((row) => states[row.id] === 'waiting') || {id: 'execution', key: 'productionProgress'};
   }
-  /** 从后端已报告的字节或条目计数计算真实进度，忽略中断或无效计数。 */
+  /** Calculate true progress from byte or entry counts reported by the backend, ignoring interrupted or invalid counts. */
   function reportedProgress(value) {
     if (!value || value.interrupted) return null;
     const pairs = [['bytes_received', 'total_bytes', 'progressUpload'], ['completed', 'total', 'progressItems']];
@@ -83,12 +82,12 @@ export function createProgressComponents({React, helpers}) {
     }
     return null;
   }
-  /** 将真实进度计数格式化为 MB 或条目数文本。 */
+  /** Format real progress counts as text in MB or item counts. */
   function progressAmount(detail) {
     return detail.bytes ? (detail.done / 1048576).toFixed(1) + ' / ' + (detail.total / 1048576).toFixed(1) + ' MB' :
       detail.done + ' / ' + detail.total;
   }
-  /** 按阶段展示并行子任务的状态、真实进度及公开产物。 */
+  /** Display status, real progress, and public artifacts of parallel subtasks by stage. */
   function ParallelProgress({tasks = [], stage, titleKey = 'parallelTasks', t}) {
     const rows = tasks.filter((row) => !row.stage || stage.id === 'execution' || row.stage === stage.id).map((row, index) => ({...row,
       display_name: row.display_name || row.label || row.name || t('parallelTask') + ' ' + (index + 1)}));
@@ -97,13 +96,13 @@ export function createProgressComponents({React, helpers}) {
     const active = rows.filter((row) => lifecycle(row.state) !== 'completed');
     const caption = completed.length ? t('parallelCompleted') + ' ' + completed.length :
       t('parallelRunning') + ' ' + rows.filter((row) => lifecycle(row.state) === 'running').length;
-    /** 提取并行任务中可直接展示的公开文件引用。 */
+    /** Extract directly displayable public file references from parallel tasks. */
     const publicFiles = (row) => (row.public_artifacts || []).filter((file) => {
       if (typeof file.url !== 'string' || file.url.includes('\\')) return false;
       const match = /^\/?api\/benchforge\/workbench\?(.+)$/.exec(file.url);
       return match && ['run_product', 'stage_media', 'media'].includes(new URLSearchParams(match[1]).get('view'));
     });
-    /** 渲染一个并行任务的状态、进度、错误和可用产物入口。 */
+    /** Render status, progress, errors, and available artifact entries for parallel tasks. */
     const renderTask = (row) => {
       const state = lifecycle(row.state);
       const detail = reportedProgress(row.progress) || reportedProgress(row);
@@ -125,7 +124,7 @@ export function createProgressComponents({React, helpers}) {
       completed.length > 0 && h('details', {className: 'bfw-parallel-completed', open: false},
         h('summary', null, t('parallelCompleted') + ' ' + completed.length), h('div', {className: 'bfw-parallel-grid'}, completed.map(renderTask))));
   }
-  /** 展示当前生产活动和后台进度的可读摘要。 */
+  /** Display a readable summary of current production activities and background progress. */
   function ProductionActivity({value,t}) {
     const [clock,setClock]=React.useState(Date.now());
     const current=value?.active&&value.running&&value.workflowTurn===value.turn;
@@ -144,6 +143,8 @@ export function createProgressComponents({React, helpers}) {
     return h('div',{className:'bfw-muted','data-production-activity':value.state,role:'status','aria-live':'polite'},
       t('productionSystemStatus')+' · '+t(phase)+(value.stage?' · '+value.stage:''),
       silent?' · '+t('productionAwaitingUpdate'):'',
+      value.stage === 'S2' && value.sceneProgress && h('span', {'data-accepted-scenes': true},
+        ' · ' + t('productionAcceptedScenes') + ' ' + value.sceneProgress.accepted + '/' + value.sceneProgress.total),
       value.pendingCaptures?.length>0 && h('div',{'data-pending-captures':true},
         t('productionPendingCaptures'),h('ul',null,value.pendingCaptures.map(({run,name})=>
           h('li',{key:run},name===run?run:name+' · '+run)))),
@@ -152,12 +153,13 @@ export function createProgressComponents({React, helpers}) {
           interrupted:t('productionHostStopped'),error:value.error || t('sessionFailed')}[value.stopReason] || value.stopReason)),
       value.error && value.stopReason!=='error' && h('div',{className:'bfw-error'},value.error));
   }
-  /** 展示五阶段导航、各阶段状态及当前执行位置。 */
+  /** Display five-stage navigation, status of each stage, and current execution position. */
   function StageProgress({stage, pipeline, scene, record, activity, planReceipt, collectionPlan, artifacts = [], conversationRunning = false, completedStages = 0, t}) {
-    const collection = stage.id === 'S2' && (collectionPlan?.assessment?.scenes || collectionPlan?.inputs?.target_scene_count || record.value?.current_collection)
-      ? sceneCollectionProgress(collectionPlan, record.value?.scenes?.runs || [], record.value?.current_collection) : null;
-    const generation = stage.id === 'S4' ? currentGeneration(record.value?.generation) : null;
-    scene = progressSceneForStage(stage.id, scene, record.value?.scenes?.runs || []);
+    const finished = completedPipelineStage(stage.id, pipeline);
+    const collection = !finished && stage.id === 'S2' && (collectionPlan?.assessment?.scenes || collectionPlan?.inputs?.target_scene_count || record.value?.current_collection)
+      ? sceneCollectionProgress(collectionPlan, record.value?.scenes?.runs || [], record.value?.current_collection, pipeline) : null;
+    const generation = !finished && stage.id === 'S4' ? currentGeneration(record.value?.generation) : null;
+    scene = finished ? null : progressSceneForStage(stage.id, scene, record.value?.scenes?.runs || []);
     const tasks = (scene?.tasks || []).filter((row) => sceneStage(row) === stage.id);
     const pipelineSteps = (pipeline?.steps || []).filter((row) => row.stage === stage.id);
     const collected = stage.id === 'S3' ? pipelineSteps.findLast(row => row.collection)?.collection : null;
@@ -179,8 +181,8 @@ export function createProgressComponents({React, helpers}) {
     const completed = steps.filter((row) => row.state === 'completed').length;
     const current = steps.find((row) => ['running', 'waiting', 'needs_evidence', 'failed'].includes(row.state)) ||
       steps.find((row) => row.state !== 'completed');
-    const recordedState = stageState(stage.id, pipeline, scene, operations, planReceipt, artifacts, collection, generation);
-    const currentChildren = (record.value?.parallel_tasks || []).filter((row) => lifecycle(row.state) === 'running' &&
+    const recordedState = stageState(stage.id, pipeline, scene, operations, planReceipt, artifacts, collection, generation, activity);
+    const currentChildren = (finished ? [] : record.value?.parallel_tasks || []).filter((row) => lifecycle(row.state) === 'running' &&
       (stage.id === 'execution' || row.stage === stage.id));
     const state = recordedState === 'unknown' && (conversationRunning || currentChildren.length) ||
       recordedState === 'completed' && currentChildren.length ? 'running' : recordedState;
@@ -211,13 +213,24 @@ export function createProgressComponents({React, helpers}) {
     const measured = total > 0;
     const percent = measured ? Math.min(100, Math.round(done / total * 100)) : null;
     const moving = state === 'running';
-    const metric = state === 'completed' ? t('stageDone') : measured ? (generation ? t(detail.label) + ' ' : '') + percent + '%' : t(moving ? 'progressPending' :
-      ['failed', 'canceled'].includes(state) ? 'progressPaused' : 'progressWaiting');
-    const unit = t(collection ? 'scenePassed' : detail?.label || (products.length ? 'progressProducts' : scene ? 'progressTasks' : 'progressSteps'));
+    const metric = state === 'completed' ? t('stageDone') : state === 'incomplete' ? t('productionOutputIncomplete') :
+      measured ? (generation ? t(detail.label) + ' ' : '') + percent + '%' : t(moving ? 'progressPending' :
+        ['failed', 'canceled'].includes(state) ? 'progressPaused' : 'progressWaiting');
+    const unit = t(collection?.quotas ? 'sceneLayoutQuotas' : collection ? 'scenePassed' : detail?.label || (products.length ? 'progressProducts' : scene ? 'progressTasks' : 'progressSteps'));
     const amount = detail?.bytes ? (done / 1048576).toFixed(1) + ' / ' + (total / 1048576).toFixed(1) + ' MB' : done + ' / ' + total;
     return h('section', {className: 'bfw-stage-progress', 'data-stage-progress': stage.id,
       'data-progress-state': stale ? 'stale' : state, 'aria-label': t('stageProgress')},
       h(ProductionActivity,{value:activity,t}),
+      pipeline?.decision && ['S3', 'S4', 'S5', 'execution'].includes(stage.id) &&
+        h('div', {className: 'bfw-progress-footer', role: 'status'},
+          h('span', null, t('decisionCertified') + ' ' +
+            (pipeline.decision.certified_coverage ?? pipeline.decision.recovery_work?.progress?.[0] ??
+              pipeline.decision.certified) + ' / ' + pipeline.decision.target),
+          h('span', null, t('decisionAuthored') + ' ' + pipeline.decision.authored + ' / ' + pipeline.decision.target),
+          h('span', null, t('decisionReleased') + ' ' + pipeline.decision.delivered),
+          pipeline.decision.workflow_state === 'budget_exhausted' && h('span', null, t('productionBudgetExhausted')),
+          pipeline.decision.release_status === 'released' && pipeline.decision.quantity_status === 'partial_by_agreement' &&
+            h('span', null, t('partialDelivery'))),
       h('div', {className: 'bfw-progress-caption'},
         h('div', {className: 'bfw-progress-heading'}, h('h2', null, t(stage.key)), status(state, t)),
         h('strong', {className: 'bfw-progress-metric'}, metric)),
@@ -258,7 +271,16 @@ export function createProgressComponents({React, helpers}) {
             'aria-label': t('generationRepairVerified')})),
       generation?.state === 'complete' && state !== 'completed' && h('small', {className: 'bfw-hint'}, t('generationAwaitingAdmission')),
       generation?.reported_state === 'running' && generation.state !== 'running' && h('small', {className: 'bfw-hint'}, t('generationInterrupted')),
-      collection && h('div', {className: 'bfw-scene-summary', 'data-collection-scenes': true}, collection.rows.map((row) =>
+      collection?.quotas && h('div', {className: 'bfw-scene-summary', 'data-scene-quotas': true},
+        h('p', {className: 'bfw-muted'}, t('sceneLayouts') + ' ' + collection.quotas.layout_count + ' · ' +
+          t('sceneStates') + ' ' + collection.quotas.state_count),
+        collection.quotas.themes.map((theme) => h('details', {key: theme.theme_id},
+          h('summary', null, theme.theme_name + ' · ' + t('sceneLayoutQuotas') + ' ' +
+            theme.accepted_layouts + ' / ' + theme.required_layouts),
+          h('p', {className: 'bfw-muted'}, t('sceneRequiredStates') + ' ' + theme.required_states.join(' · ')),
+          h('ul', null, theme.layouts.map((layout, index) => h('li', {key: layout.layout_id, title: layout.layout_id},
+            t('sceneQuotaLayout') + ' ' + (index + 1) + ' · ' + layout.accepted_state_keys.join(' · '))))))),
+      collection?.rows.length > 0 && h('div', {className: 'bfw-scene-summary', 'data-collection-scenes': true}, collection.rows.map((row) =>
         h('span', {className: 'bfw-scene-summary-row', key: row.id, 'data-scene-id': row.scene_id},
           h('strong', {title: row.scene_id || row.run_id}, row.name),
           h('span', {className: 'bfw-pill ' + row.state}, t(row.statusLabel))))),

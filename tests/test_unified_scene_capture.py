@@ -13,6 +13,7 @@ from pxr import Usd, UsdGeom, UsdPhysics
 
 from capabilities.capture.capture_scope import capture_scope
 from capabilities.isaac_sim.capture_stage import execute_capture
+from capabilities.isaac_sim.exposure_preflight import ExposurePreflightFailed
 from capabilities.isaac_sim.grpc import simulation_pb2 as rpc
 from capabilities.isaac_sim.grpc.unified_transport import PROTOCOL
 from capabilities.isaac_sim.grpc.tasks import request_id
@@ -32,7 +33,7 @@ def health(*, native=False):
 
 
 def job_outputs(directory, program, size=64):
-    job = rpc.Job(id='fixture-job', state='succeeded', steps=180, dt=1/60, native_rtx=True,
+    job = rpc.Job(id=directory.name, state='succeeded', steps=180, dt=1/60, native_rtx=True,
                   phase='succeeded', frames_done=1, frames_total=1)
     job.render.renderer = 'RayTracedLighting'
     job.render.backend = 'native_rtx'
@@ -77,9 +78,7 @@ def job_outputs(directory, program, size=64):
 
 class UnifiedSceneCaptureTests(unittest.TestCase):
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.directory = self.root / 'revision_0'
         self.directory.mkdir()
         self.program = sample()
@@ -98,14 +97,21 @@ class UnifiedSceneCaptureTests(unittest.TestCase):
 
     def test_default_multiview_capture_publishes_job_usd_instances_and_calibration(self):
         job, files = job_outputs(self.root / 'service', self.program)
-        self.client.submit.return_value = rpc.JobHandle(id=job.id)
-        self.client.get.return_value = job
+        probe, probe_files = job_outputs(self.root / 'probe', self.program)
+        self.client.submit.side_effect = lambda request, _id: rpc.JobHandle(
+            id=probe.id if request['render']['spp'] == 8 else job.id)
+        self.client.get.side_effect = {job.id: job, probe.id: probe}.__getitem__
         def wait(current, **options):
             options['on_status'](current)
             return current
         self.client.wait.side_effect = wait
-        self.client.download.return_value = files
+        self.client.download.side_effect = lambda current, *_args, **_kwargs: (
+            probe_files if current.id == probe.id else files)
         self.execute()
+        self.assertEqual(self.client.submit.call_args_list[0].args[0]['render']['spp'], 8)
+        report = json.loads((self.directory / 'isaac_sim/attempt_0/exposure_preflight.json').read_text())
+        self.assertTrue(report['passed'])
+        self.assertEqual(report['job_ids'], [probe.id])
         request = self.client.submit.call_args.args[0]
         self.assertFalse(request['ground'])
         self.assertEqual([v['id'] for v in request['render']['views']], ['view_0', 'view_1'])
@@ -114,6 +120,7 @@ class UnifiedSceneCaptureTests(unittest.TestCase):
         evidence = json.loads((attempt / 'capture/evidence.json').read_text())
         self.assertEqual(evidence['mode'], 'shared_snapshot')
         self.assertEqual(evidence['job_ids'], [job.id])
+        self.assertEqual(evidence['native_geometry_export'], {'file': 'scene.usdc', 'job_id': job.id})
         self.assertEqual([v['objects'][0]['mask']['area_px'] for v in evidence['frames']], [400, 400])
         self.assertEqual(evidence['render_settings']['resolution'], [64, 64])
         self.assertEqual(evidence['render_settings']['rt_subframes'], 32)
@@ -128,10 +135,46 @@ class UnifiedSceneCaptureTests(unittest.TestCase):
         self.assertTrue(package.GetPrimAtPath('/World/Body/Visual'))
         package = None
         self.assertEqual(json.loads((self.directory / 'progress.json').read_text())['job_id'], job.id)
-        self.client.ack.assert_called_once_with(job.id)
+        self.assertEqual([call.args[0] for call in self.client.ack.call_args_list], [job.id, probe.id])
         self.client.health.side_effect = AssertionError('must resume frozen job without reselection')
         self.execute()
+        self.assertEqual(self.client.submit.call_count, 2)
+
+    def prepare_white_target(self, folder, background):
+        target = self.program['objects'][0]['id']
+        (self.directory / 'scene_brief.json').write_text(json.dumps({'object_roles': [{'object_id': target}]}))
+        job, files = job_outputs(self.root / folder, self.program)
+        image = self.root / folder / 'frames/frame_000180/views/view_0/render.png'
+        rgb = np.full((64, 64, 3), background, dtype=np.uint8)
+        rgb[5:25, 5:25] = 255
+        Image.fromarray(rgb).save(image)
+        self.client.submit.return_value = rpc.JobHandle(id=job.id)
+        self.client.get.return_value = job
+        self.client.wait.return_value = job
+        self.client.download.return_value = files
+        return target
+
+    def test_snapshot_rejects_indistinguishable_clipped_target_before_formal_reservation(self):
+        target = self.prepare_white_target('probe', 250)
+        for _ in range(2):
+            with self.assertRaises(ExposurePreflightFailed) as caught:
+                self.execute()
+            self.assertEqual(caught.exception.issues[0]['object_ids'], [target])
+            self.assertFalse(caught.exception.issues[0]['retry_unchanged'])
+        self.store.reserve_capture.assert_not_called()
+        self.store.publish_capture.assert_not_called()
         self.client.submit.assert_called_once()
+        self.assertEqual(self.client.submit.call_args.args[0]['capture'], {'frames': [180]})
+
+    def test_snapshot_preserves_a_high_contrast_white_target(self):
+        self.prepare_white_target('white-material', 40)
+        self.execute()
+        checked = json.loads((self.directory / 'isaac_sim/attempt_0/exposure_preflight.json').read_text())
+        self.assertTrue(checked['passed'])
+        clipped = checked['views'][0]['clipped_targets']
+        self.assertTrue(clipped)
+        self.assertTrue(all(not row['blocking'] for row in clipped))
+        self.store.reserve_capture.assert_called_once()
 
     def test_native_operations_required_for_authored_trellis_and_physics(self):
         self.program['objects'][0].update(kind='mesh', asset_id='trellis', physics={'static_friction': .6})
@@ -204,7 +247,13 @@ class UnifiedSceneCaptureTests(unittest.TestCase):
                  'capture_token': request_id(str(self.directory), 'capture-0')}
         path = self.directory / 'isaac_sim/attempt_0/capture.json'
         path.parent.mkdir(parents=True)
+        saved['settings']['max_concurrent_captures'] = 3
         path.write_text(json.dumps(saved))
+        frozen = path.parent / 'jobs/views-0/request.json'
+        frozen.parent.mkdir(parents=True)
+        frozen.write_text(json.dumps({'protocol': PROTOCOL, 'endpoint': self.client.endpoint,
+            'request_id': request_id(saved['capture_token'], 'views-0'), 'simulation': simulation_request(plan)}))
+        self.settings['max_concurrent_captures'] = 6
         self.client.submit.side_effect = InterruptedError
         with self.assertRaises(InterruptedError):
             self.execute()

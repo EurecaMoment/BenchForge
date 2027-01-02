@@ -8,12 +8,12 @@ _FILES = {"plan", "run", "input", "output", "dataset", "evidence", "items", "pub
           "predictions", "script", "directory", "workspace", "source_image", "source_mask",
           "source_mesh", "source_gaussian", "media", "assets", "checkpoint"}
 _CONFIG = {"config", "config_path", "service_config", "database_url", "operator_token", "python_command"}
-# 远端资产内部的文件名由资产合同校验，不属于本机会话文件路径。
+# Internal filenames for remote assets are validated by the asset contract and are not local session file paths.
 _RESOURCE_PATHS = {"relative_path"}
 
 
 def _path_field(key, value):
-    """识别需要绑定会话根目录的本地文件参数，保留远端资源名。"""
+    """Identify local file parameters requiring binding to the session root directory, preserving remote resource names."""
     return (isinstance(value, str) and bool(value)
             and key not in _RESOURCE_PATHS
             and (key in _FILES or key.endswith(("_path", "_dir", "_file")))
@@ -21,7 +21,7 @@ def _path_field(key, value):
 
 
 def resolve_arguments(arguments, workspace):
-    """将本地任务路径绑定到会话目录，不改写资产内部路径或领域请求。"""
+    """Bind local task paths to the session directory without rewriting internal asset paths or domain requests."""
     check_arguments(arguments)
     root = Path(workspace).resolve()
     return {key: str((root / value).resolve()) if _path_field(key, value) else value
@@ -29,12 +29,12 @@ def resolve_arguments(arguments, workspace):
 
 
 def check_arguments(arguments):
-    """检查公开工具输入的文件权限，禁止调用方注入宿主身份与服务配置。"""
+    """Check file permissions for public tool inputs, preventing callers from injecting host identities and service configurations."""
     if current_access() is None:
         return
 
     def check(value, key="", depth=0):
-        """遍历输入结构；顶层本地路径受限，领域请求交给对应合同校验。"""
+        """Traverse input structures; restrict top-level local paths and delegate domain requests to corresponding contract validations."""
         if isinstance(value, dict):
             for name, child in value.items():
                 if depth == 0 and name.startswith("_"):

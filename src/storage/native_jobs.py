@@ -9,14 +9,13 @@ from sqlalchemy import select
 from database.config import resolve_workspace_url
 from database.engine import engine_for
 from database.migrations import initialize_schema
-from database.schema import native_jobs
+from database.schema import native_jobs, operations
 from database.transactions import insert_missing, transaction
-from storage.operation_index import query_operations
 from storage.access_identity import workspace_namespace
 
 
 class NativeJobs:
-    # 绑定工作区、原生任务回执位置及共享数据库命名空间。
+    # Bind the workspace, native task receipt location, and shared database namespace.
     def __init__(self, workspace):
         self.root = Path(workspace).resolve()
         self.file = self.root / ".benchforge" / "isaac_sim" / "receipts"
@@ -24,7 +23,7 @@ class NativeJobs:
         initialize_schema(self.engine)
         self.workspace_id = workspace_namespace(self.engine, self.root)
 
-    # 幂等登记远端任务与会话、请求的绑定，拒绝与已有归属不一致的回执。
+    # Idempotently register bindings between remote tasks and sessions/requests, rejecting receipts inconsistent with existing ownership.
     def remember(self, endpoint, job, session):
         values = {"workspace_id": self.workspace_id, "endpoint": endpoint, "job_id": job.job_id,
                   "session_id": session, "request_id": job.request_id}
@@ -36,7 +35,7 @@ class NativeJobs:
             if row != (session, job.request_id):
                 raise PermissionError("Native job is already associated with another session or request")
 
-    # 确认远端任务属于指定会话，必要时仅从可验证的历史回执恢复归属。
+    # Confirm remote tasks belong to the specified session, restoring ownership only from verifiable historical receipts when necessary.
     def require(self, endpoint, job_id, session):
         with self.engine.connect() as connection:
             row = connection.execute(select(native_jobs.c.session_id, native_jobs.c.request_id).where(
@@ -48,14 +47,11 @@ class NativeJobs:
             raise PermissionError("Native job is not registered to this session and simulator endpoint")
         return row[1]
 
-    # 核对不可变请求身份后恢复旧任务归属，避免仅凭任务编号接管资源。
+    # Restore legacy task ownership after verifying immutable request identities, avoiding resource takeover based solely on task IDs.
     def _recover_receipt(self, endpoint, job_id, session):
         """Recover an old ownership receipt only after checking its immutable request."""
         expected_session = "" if session == "local-cli" else session
-        folders = query_operations(self.root, sessions=[expected_session] if expected_session else [],
-                                   history=not bool(expected_session), tools=["isaac_sim"], limit=201,
-                                   database_url=self.engine.url.render_as_string(hide_password=False))
-        for row in folders:
+        for row in self._receipt_operations(expected_session):
             try:
                 operation = (self.root / row["artifact"]).resolve()
                 if not operation.is_relative_to(self.root):
@@ -84,3 +80,20 @@ class NativeJobs:
             except (OSError, ValueError, KeyError, TypeError):
                 continue
         return None
+
+    def _receipt_operations(self, session):
+        """Page the owning session's indexed history without a recency cutoff."""
+        before = None
+        while True:
+            clauses = [operations.c.workspace_id == self.workspace_id,
+                       operations.c.session_id == session, operations.c.tool == "isaac_sim"]
+            if before is not None:
+                clauses.append(operations.c.sequence < before)
+            with self.engine.connect() as connection:
+                rows = connection.execute(select(operations.c.sequence, operations.c.artifact)
+                                          .where(*clauses).order_by(operations.c.sequence.desc())
+                                          .limit(201)).mappings().all()
+            if not rows:
+                return
+            yield from rows
+            before = rows[-1]["sequence"]

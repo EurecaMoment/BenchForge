@@ -9,7 +9,7 @@ from capabilities.asset_generation.asset_access import registered_asset_path
 
 class RegisteredAssetAccessTests(unittest.TestCase):
     def test_missing_asset_query_has_no_directory_side_effect(self):
-        """查询不存在资产只失败，不创建生成目录或启动生成器。"""
+        """Querying non-existent assets fails without creating generation directories or starting generators."""
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             with self.assertRaises(ValueError):
@@ -17,7 +17,7 @@ class RegisteredAssetAccessTests(unittest.TestCase):
             self.assertEqual(list(root.iterdir()), [])
 
     def test_scoped_queries_keep_shared_library_authorization(self):
-        """查询必须透传可信身份及数据库，拒绝结果不能降级为本地路径。"""
+        """Queries must pass through trusted identity and database; rejected results must not degrade to local paths."""
         scope, engine = object(), object()
         with patch('capabilities.asset_generation.shared_library.asset_file',
                    side_effect=PermissionError('not granted')) as resolver:
@@ -27,7 +27,7 @@ class RegisteredAssetAccessTests(unittest.TestCase):
                                          'mesh.json', engine=engine)
 
     def test_operator_lookup_retains_id_and_file_boundary_checks(self):
-        """维护入口仅可读取登记资产内部文件，不能穿越至相邻目录。"""
+        """Maintenance entry points can only read files within registered assets and cannot traverse to adjacent directories."""
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             folder = root / 'generated_assets' / ('asset_' + 'a' * 16)

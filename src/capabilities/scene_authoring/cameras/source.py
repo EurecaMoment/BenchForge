@@ -3,7 +3,7 @@ import math
 import numpy as np
 
 
-# 将模型的图像归一化内参转换为带宽高及坐标约定的源相机记录。
+# Convert the model's normalized image intrinsics into source camera records with bandwidth and coordinate conventions.
 def source_camera_metadata(intrinsics, image_size):
     """MoGe K uses image-normalized coordinates; dimensions are width, height."""
     width, height = image_size
@@ -22,10 +22,10 @@ def source_camera_metadata(intrinsics, image_size):
     }
 
 
-# 包装深度推理函数以记录相机信息，同时原样返回模型输出对象。
+# Wrap the deep reasoning function to log camera information while returning the model output object unchanged.
 def record_source_camera(depth_model, record):
     """Wrap the existing model callable; return its exact output object."""
-    # 运行深度模型并更新当前输入图像对应的源相机标定。
+    # Run the depth model and update the source camera calibration for the current input image.
     def infer(image):
         result = depth_model(image)
         record.clear()

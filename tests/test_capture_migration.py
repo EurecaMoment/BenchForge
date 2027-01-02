@@ -13,7 +13,7 @@ from sqlalchemy import Column, JSON, MetaData, String, Table, inspect
 
 import deployment_config
 from service_access.configuration import isaac_config, isaac_endpoint
-from capabilities.isaac_sim.recovery import prepare_retry
+from capabilities.isaac_sim.recovery import prepare_retry, published_export_directory
 from service_access.config_migration import migrate_configuration
 from storage.files import write_json
 from storage.scene_jobs.metadata import tasks
@@ -22,7 +22,7 @@ from pipelines.scene_production.service import create_store
 
 
 class CaptureStoreTests(unittest.TestCase):
-    # 建立探索模式下的独立场景存储及临时目录，隔离采集迁移测试。
+    # Establish independent scenario storage and temporary directories in exploration mode, isolating collection migration tests.
     def setUp(self):
         self.database_url = use_postgres(self)
         self.temporary = TemporaryDirectory()
@@ -31,20 +31,20 @@ class CaptureStoreTests(unittest.TestCase):
         self.env.start()
         self.store = create_store(self.root / 'artifacts', database_url=self.database_url)
 
-    # 释放数据库引擎、恢复执行环境并删除临时采集目录。
+    # Release the database engine, restore the execution environment, and delete temporary collection directories.
     def tearDown(self):
         self.store.repo.engine.dispose()
         self.env.stop()
         self.temporary.cleanup()
 
-    # 创建并推进一个待采集工作项，返回其编号以构造不同旧协议状态。
+    # Create and advance a pending collection work item, returning its ID to construct distinct legacy protocol states.
     def capture(self, key):
         run = self.store.submit(key, [{'name': key, 'execution_mode': 'exploration'}])
         task = self.store.snapshot(run)['tasks'][0]
         self.store.update(task['id'], state='READY', unit={**task['unit'], 'phase': 'capture'})
         return task['id']
 
-    # 验证迁移保留历史产物、只执行一次，并要求显式重试旧协议采集。
+    # Verify that migration preserves historical artifacts, executes only once, and requires explicit retry for legacy protocol collection.
     def test_migration_preserves_artifacts_and_requires_explicit_retry_once(self):
         task = self.capture('legacy')
         directory = self.store.directory(task, 0)
@@ -75,14 +75,14 @@ class CaptureStoreTests(unittest.TestCase):
         self.assertFalse((self.store.directory(task, 1) / 'capture').exists())
         self.assertIsNotNone(self.store.claim_stage(task, 'after-migration'))
 
-    # 验证已使用当前原生协议的采集回执不被迁移误作废。
+    # Verify that collection receipts using the current native protocol are not erroneously invalidated during migration.
     def test_existing_native_receipt_is_not_retired(self):
         task = self.capture('native')
         write_json(self.store.directory(task, 0) / 'isaac_sim/attempt_0/capture.json', {'protocol': 'a100sim.v1.Simulator'})
         self.assertEqual(migrate_capture(self.store)['retired_tasks'], 0)
         self.assertEqual(self.store.snapshot(task.split('.')[0])['tasks'][0]['state'], 'READY')
 
-    # 验证不同采集任务可独立领取，而过期所有者不能发布产物。
+    # Verify different collection tasks can be claimed independently, while expired owners cannot publish artifacts.
     def test_capture_claims_are_independent_and_publication_rejects_stale_owner(self):
         first, second = self.capture('first'), self.capture('second')
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -103,7 +103,7 @@ class CaptureStoreTests(unittest.TestCase):
         self.assertTrue((self.store.directory(first, 0) / 'capture/report.json').exists())
         self.assertTrue(self.store.renew_stage(second, 'second-owner'))
 
-    # 验证恢复过程复用已知活动远端任务，避免重复提交采集。
+    # Verify that recovery reuses known active remote tasks, avoiding duplicate collection submissions.
     def test_recovery_does_not_duplicate_known_active_native_jobs(self):
         directory = self.root / 'revision'
         receipt = directory / 'isaac_sim/attempt_0/jobs/capture/receipt.json'
@@ -124,8 +124,51 @@ class CaptureStoreTests(unittest.TestCase):
         self.assertEqual(retry['capture_attempt_history'][0]['jobs'], ['snapshot-job'])
 
 
+class RetainedExportRecoveryTests(unittest.TestCase):
+    def test_verified_same_scene_export_reuses_original_capture_attempt(self):
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            jobs = directory / 'isaac_sim/attempt_0/jobs'
+            original = {'job_id': 'failed-export', 'state': 'FAILED'}
+            replacement = {'job_id': 'new-export', 'state': 'SUCCEEDED', 'request_id': 'retry-id'}
+            payload = {'extension': {'operation': 'scene.export',
+                                     'arguments': {'session_id': 'original', 'format': 'usdz'}}}
+            write_json(jobs / 'views-0/receipt.json', {'job_id': 'views', 'state': 'SUCCEEDED'})
+            write_json(jobs / 'export/receipt.json', original)
+            write_json(jobs / 'export/request.json', {'endpoint': 'test', 'payload': payload})
+            write_json(jobs / 'export-recovery/receipt.json', replacement)
+            write_json(jobs / 'export-recovery/request.json',
+                       {'endpoint': 'test', 'payload': payload, 'request_id': 'retry-id'})
+            proof = directory / 'isaac_sim/service_recovery/verified_receipt.json'
+            write_json(proof, {'schema': 'benchforge.isaac-service-recovery/v1',
+                               'failed_job_id': 'failed-export', 'verified_job': replacement})
+
+            with self.assertRaisesRegex(ValueError, 'terminal'):
+                prepare_retry(directory, {}, 'resume')
+            recovered = prepare_retry(directory, {}, 'resume', recover_export=True)
+            self.assertEqual(recovered['capture_generation'], 0)
+            self.assertEqual(recovered['capture_export_key'], 'export-recovery')
+            self.assertIn('failed-export', recovered['capture_attempt_history'][0]['jobs'])
+            self.assertEqual(prepare_retry(directory, recovered, 'resume')['capture_generation'], 0)
+            self.assertEqual(json.loads((jobs / 'export/receipt.json').read_text()), original)
+            write_json(directory / 'capture/report.json', {'token': 'capture-token'})
+            evidence = directory / 'capture/evidence.json'
+            write_json(evidence, {'token': 'capture-token', 'job_ids': ['views', 'new-export']})
+            self.assertTrue(published_export_directory(jobs.parent).samefile(jobs / 'export-recovery'))
+            write_json(evidence, {'token': 'capture-token', 'job_ids': ['views']})
+            with self.assertRaisesRegex(ValueError, 'not used in the published capture'):
+                published_export_directory(jobs.parent)
+            restarted = prepare_retry(directory, recovered, 'restart')
+            self.assertEqual(restarted['capture_generation'], 1)
+            self.assertNotIn('capture_export_key', restarted)
+            write_json(proof, {'schema': 'benchforge.isaac-service-recovery/v1',
+                               'failed_job_id': 'other-failure', 'verified_job': replacement})
+            with self.assertRaisesRegex(ValueError, 'verified replacement export'):
+                prepare_retry(directory, {}, 'resume', recover_export=True)
+
+
 class ConfigurationMigrationTests(unittest.TestCase):
-    # 验证配置迁移保留完整模型端点、推理与上下文设置。
+    # Verify that configuration migration preserves complete model endpoints, inference, and context settings.
     def test_migration_preserves_full_model_settings(self):
         models = {'url': 'http://127.0.0.1:8000/v1', 'model': 'existing',
             'context_window': 1048576, 'max_tokens': 65536, 'reasoning_effort': 'max',
@@ -167,7 +210,7 @@ class ConfigurationMigrationTests(unittest.TestCase):
             self.assertEqual(isaac_endpoint(settings['grpc']), '127.0.0.1:25052')
             self.assertEqual(settings['asset_sources']['office_sofa'], binding)
 
-    # 验证配置同步保留退役配置备份和既有凭据。
+    # Verify that configuration synchronization retains retired configuration backups and existing credentials.
     def test_sync_backs_up_retired_config_and_keeps_credentials(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -202,3 +245,18 @@ class ConfigurationMigrationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_partial_projection_is_detected(tmp_path):
+    import deployment_config as config
+
+    generated = tmp_path / 'generated'
+    generated.mkdir()
+    server = generated / config.SERVER_CONFIG
+    config.write(server, {'value': 'old'})
+    config.write(generated / config.CLIENT_CONFIG, {})
+    config.write_text(generated / 'database.env', '')
+    config.write(generated / 'configuration-generation.json', config.projection_generation(generated, server))
+    assert config.configuration_is_current(generated, server)
+    config.write(server, {'value': 'new'})
+    assert not config.configuration_is_current(generated, server)

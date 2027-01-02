@@ -4,7 +4,7 @@ from capabilities.isaac_sim.appearance_evidence import appearance_evidence, obse
 
 
 class CaptureAppearanceEvidenceTests(unittest.TestCase):
-    # 同一纹理文件可用于不同物体，回执必须保留各物体的绑定路径及上传摘要。
+    # The same texture file can be used for different objects; receipts must preserve binding paths and upload digests for each object.
     def test_uploaded_material_and_rendered_light(self):
         texture = {'relative_path': 'textures/base.png', 'sha256': '0123', 'size_bytes': 64}
         mesh = '/World/Scene/Objects/chair/Part0'
@@ -33,7 +33,7 @@ class CaptureAppearanceEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'absent from frozen'):
             appearance_evidence(compiled, {**manifest, 'files': []}, prims, sources)
 
-    # 原生检查能确认灯光节点；渲染源缺失时不能声称辐射值已经执行。
+    # Native checks can confirm light nodes; do not claim radiosity execution if rendering sources are missing.
     def test_authored_light_without_renderer_evidence(self):
         lamp = {'prim_path': '/World/Scene/Lights/Light0', 'kind': 'RectLight',
                 'authored': {'intensity': 8}}
@@ -44,7 +44,7 @@ class CaptureAppearanceEvidenceTests(unittest.TestCase):
         self.assertNotIn('renderer_radiance', receipt)
         self.assertEqual(receipt['authored']['intensity'], 8)
 
-    # 旧编译清单或无灯无贴图的模拟回执无需伪造外观证据。
+    # Legacy compilation manifests or simulated receipts without lighting or textures do not require fabricated appearance evidence.
     def test_missing_optional_metadata(self):
         sources = {}
         observe_render_sources(sources, {})

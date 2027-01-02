@@ -11,7 +11,7 @@ from dsh.presets.context_policy import configure_context_policy
 from dsh.presets.profile_migration import migrate_profile
 
 
-# 构造具有原生压缩分组的标准预设，验证真实生成与迁移入口。
+# Construct a standard preset with native compression groups to verify real generation and migration entry points.
 def standard():
     return [{'insert': [{'id': 'preset-standard', 'name': '@deepseek-ai/dsh-agent-preset',
                          'config': {'id': 'standard', 'plugins': [
@@ -22,7 +22,7 @@ def standard():
                          ]}}]}]
 
 
-# 取得自有预设中的压缩配置，断言只修改这一领域的参数。
+# Retrieve compression configuration from owned presets, asserting that only parameters in this domain are modified.
 def compaction(profile):
     preset = next(row for patch in profile for row in patch.get('insert', [])
                   if row.get('config', {}).get('id') == 'benchforge')
@@ -31,7 +31,7 @@ def compaction(profile):
 
 
 class ContextPolicyTests(unittest.TestCase):
-    # 保存不含凭据的模型注册表，使用生产代码的 DSH 角色解析路径。
+    # Save model registries without credentials, resolving paths using the DSH role from production code.
     def config(self, root, window=262144, output=131072):
         file = root / 'config.json'
         file.write_text(json.dumps({'providers': {'FastQwen': {
@@ -40,7 +40,7 @@ class ContextPolicyTests(unittest.TestCase):
         }}}), encoding='utf-8')
         return file
 
-    # 验证当前 256K 模型只调整摘要预算，主回答上限与推理强度保持完整。
+    # Verify that the current 256K model adjusts only the summary budget, keeping the main answer limit and reasoning intensity intact.
     def test_large_model_generation_reserves_summary_budget_separately(self):
         with tempfile.TemporaryDirectory() as directory:
             config = self.config(Path(directory))
@@ -56,7 +56,7 @@ class ContextPolicyTests(unittest.TestCase):
             self.assertEqual(patches['agent-default-model']['config']['reasoningEffort'], 'xhigh')
             self.assertEqual(source, standard())
 
-    # 验证小窗口按可用预算缩放，不把 16K 安全余量生硬套到小模型上。
+    # Verify small windows scale by available budget, not rigidly applying 16K safety margins to small models.
     def test_small_model_policy_scales_below_its_available_window(self):
         with tempfile.TemporaryDirectory() as directory:
             config = self.config(Path(directory), window=8192, output=1024)
@@ -65,7 +65,29 @@ class ContextPolicyTests(unittest.TestCase):
             self.assertLessEqual(policy['maxTokens'], 1024)
             self.assertGreater(8192 - 1024 - policy['headroomTokens'], (8192 - 1024) * .16)
 
-    # 验证便携包不编造模型容量，部署读取注册表后能幂等补齐同一路由策略。
+    def test_named_default_preserves_existing_route_and_uses_its_model_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = self.config(Path(directory))
+            registry = json.loads(config.read_text(encoding='utf-8'))
+            local = {'model': 'local-model', 'url': 'http://127.0.0.1:18037/v1',
+                     'dsh_provider': 'local-route', 'dsh_default': True,
+                     'context_window': 262144, 'dsh_max_tokens': 32768}
+            registry['models'] = {'local': local}
+            config.write_text(json.dumps(registry), encoding='utf-8')
+            generated = build(standard(), 'python3', config, config)
+            patches = {row['id']: row['config'] for row in generated if 'config' in row}
+            self.assertEqual(patches['agent-default-model'], {'provider': 'local-route', 'model': 'local-model'})
+            providers = patches['llm-pi-ai']['providers']
+            self.assertEqual(providers['benchforge-models']['models'][0]['id'], 'test-model')
+            self.assertEqual(providers['local-route']['models'][0]['maxTokens'], 32768)
+            policies = {row['provider']: row['headroomTokens'] for row in compaction(generated)['modelPolicies']}
+            self.assertEqual(policies, {'benchforge-models': 32768, 'local-route': 32768})
+            registry['models']['extra'] = {**local, 'dsh_provider': 'extra'}
+            config.write_text(json.dumps(registry), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'at most one named profile'):
+                base.model_patches(config)
+
+    # Verify portable bundles do not fabricate model capacity; deployment reads the registry to idempotently complete the same routing policy.
     def test_portable_profile_gets_policy_when_model_configuration_is_available(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -82,7 +104,7 @@ class ContextPolicyTests(unittest.TestCase):
             self.assertEqual(len(compaction(loaded)['modelPolicies']), 1)
             self.assertEqual(compaction(loaded)['modelPolicies'][0]['headroomTokens'], 32768)
 
-    # 验证重新生成与安装都保留操作者的显式压缩选项及其他模型策略。
+    # Verify that both regeneration and installation preserve the operator's explicit compression options and other model policies.
     def test_profile_migration_preserves_explicit_compaction_overrides(self):
         with tempfile.TemporaryDirectory() as directory:
             config = self.config(Path(directory))
@@ -101,7 +123,7 @@ class ContextPolicyTests(unittest.TestCase):
             self.assertEqual(options['modelPolicies'][1], compaction(prior)['modelPolicies'][1])
             self.assertEqual(compaction(generated)['modelPolicies'][0]['headroomTokens'], 32768)
 
-    # 验证不明容量不会被猜测，且非 BenchForge 预设不会接收领域配置。
+    # Verify that unknown capacities are not guessed, and that non-BenchForge presets do not receive domain configurations.
     def test_unknown_capacities_and_unrelated_presets_are_not_changed(self):
         with tempfile.TemporaryDirectory() as directory:
             config = self.config(Path(directory))

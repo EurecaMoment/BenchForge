@@ -7,15 +7,15 @@ is silently substituted, scaled or exported.
 from capabilities.scene_authoring.catalog.native import ASSETS
 from capabilities.scene_authoring.catalog.native_reference import native_references
 from capabilities.scene_authoring.contracts.scene_program import APPEARANCE_FIELDS
-from capabilities.isaac_sim.scene_requirements import UnsupportedScene
+from capabilities.isaac_sim.scene_requirements import UnsupportedScene, _action_issues, _records, _require_supported
 
 
-# 检查场景对适配器的要求，遇到不支持项即阻止执行。
+# Check scene requirements for the adapter, blocking execution upon encountering unsupported items.
 def validate_scene_requirements(program, settings=None):
     _require_supported(scene_requirement_issues(program, settings=settings))
 
 
-# 原生资产依赖上传与 retained session；v2 契约不提供这些能力。
+# Native asset dependency uploads and retained sessions are not supported by the v2 contract.
 def native_reference_issues(program, settings=None):
     if not isinstance(program, dict):
         return []
@@ -25,38 +25,29 @@ def native_reference_issues(program, settings=None):
             for index, obj in native_references(program)]
 
 
-# 校验场景中的原生资产引用，并将发现的问题作为异常返回。
+# Validate native asset references in the scene and return discovered issues as exceptions.
 def validate_native_references(program, settings=None):
     _require_supported(native_reference_issues(program, settings))
 
 
-# 仅保留列表形式的声明，其他值视为空以便继续收集独立问题。
-def _records(value):
-    return value if isinstance(value, list) else []
-
-
-# 构造带字段路径、对象标识和阻断级别的能力不支持问题。
+# Construct capability-unsupported issues with field paths, object identifiers, and blocking levels.
 def _issue(path, message, object_id=None):
     return {'code': 'unsupported_capture_requirement', 'path': path, 'message': message,
             'basis': 'isaacsim_rpc.v1', 'severity': 'error', 'blocking': True,
             **({'object_ids': [object_id]} if isinstance(object_id, str) else {})}
 
 
-# 收集场景要求中的适配器限制，不把动作声明隐式转换为原生命令。
+# Collect adapter constraints from scene requirements, avoiding implicit conversion of action declarations to native commands.
 def scene_requirement_issues(program, *, settings=None):
     """Actions have no implicit SceneProgram-to-native command mapping."""
     if not isinstance(program, dict):
         return []
-    field = 'interactions' if 'interactions' in program else 'affordances'
-    return native_reference_issues(program, settings) + [_issue(f'/{field}/{index}',
-                   'This SceneProgram action requires native session commands and interaction '
-                   'receipts. The shared snapshot request only runs forward simulation.',
-                   row.get('object_id'))
-            for index, row in enumerate(_records(program.get(field, [])))
-            if isinstance(row, dict) and row.get('action') in ('apply_force', 'robot_push', 'record_trajectory')]
+    return native_reference_issues(program, settings) + _action_issues(
+        program, _issue, 'This SceneProgram action requires native session commands and interaction '
+        'receipts. The shared snapshot request only runs forward simulation.')
 
 
-# 校验三个正数尺寸是否均匀，仅用于球体半径的忠实映射。
+# Validate three positive dimensions for uniformity, solely for faithful sphere radius mapping.
 def _uniform(size, path, identity, issues):
     if (isinstance(size, list) and len(size) == 3
             and all(type(value) in (int, float) for value in size)
@@ -65,7 +56,7 @@ def _uniform(size, path, identity, issues):
                              'can be expressed faithfully', identity))
 
 
-# 报告 BodySpec 无法表达的材质外观字段，避免静默丢弃渲染参数。
+# Report material appearance fields unsupported by BodySpec to prevent silent dropping of rendering parameters.
 def _appearance_issues(appearance, path, identity, issues):
     if not isinstance(appearance, dict):
         return
@@ -75,7 +66,6 @@ def _appearance_issues(appearance, path, identity, issues):
             'is expressible in a shared snapshot', identity))
 
 
-# 无需编译或连接 GPU 即可收集采集适配器的独立限制。
 def capture_requirement_issues(program, assets_root=None, settings=None):
     """Collect independent adapter limitations without contacting the service."""
     issues = scene_requirement_issues(program, settings=settings)
@@ -109,9 +99,7 @@ def capture_requirement_issues(program, assets_root=None, settings=None):
                         'cylinder and other shapes are not supported', identity))
                 elif shape == 'sphere':
                     _uniform(part.get('size'), f'{path}/parts/{part_index}/size', identity, issues)
-        elif kind == 'container':
-            continue
-        elif kind == 'box':
+        elif kind in ('container', 'box'):
             continue
         elif kind == 'cylinder':
             issues.append(_issue(path + '/kind',
@@ -143,9 +131,13 @@ def capture_requirement_issues(program, assets_root=None, settings=None):
                 'is expressible in a shared snapshot'))
         _appearance_issues(material.get('appearance'), f'/materials/{index}/appearance',
                            None, issues)
+    for index, camera in enumerate(_records(program.get('cameras'))):
+        if isinstance(camera, dict) and camera.get('exposure'):
+            issues.append(_issue(f'/cameras/{index}/exposure',
+                'Camera exposure requires the authored USD camera on the persistent route'))
     environment = program.get('render_environment')
     if isinstance(environment, dict):
-        if isinstance(environment.get('exposure'), (int, float)) and environment['exposure'] != 0:
+        if isinstance(environment.get('exposure'), (int, float)):
             issues.append(_issue('/render_environment/exposure',
                 'isaacsim_rpc.v1 has no global exposure control; do not silently discard exposure'))
         spp = environment.get('samples_per_pixel', (settings or {}).get('samples_per_pixel', 32))
@@ -166,14 +158,7 @@ def capture_requirement_issues(program, assets_root=None, settings=None):
     return issues
 
 
-# 把全部不支持项组合为保留结构化问题的异常。
-def _require_supported(issues):
-    if issues:
-        raise UnsupportedScene('\n'.join(row['path'] + ': ' + row['message'] for row in issues),
-                               issues=issues)
-
-
-# 在进入采集前统一拒绝不支持的场景声明。
+# Uniformly reject unsupported scene declarations before entering collection.
 def validate_capture_requirements(program, assets_root, settings):
     _require_supported(capture_requirement_issues(program, assets_root, settings))
 

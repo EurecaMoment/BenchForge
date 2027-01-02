@@ -9,7 +9,7 @@ from storage.pipeline_queries import query_pipeline_runs
 
 
 def main():
-    """解析受宿主约束的批量查询并返回数据库快照，不注册模型工具或写入状态。"""
+    """Parse host-constrained batch queries and return a database snapshot without registering model tools or writing state."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--workspace', required=True)
     parser.add_argument('--config')

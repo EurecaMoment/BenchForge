@@ -1,11 +1,11 @@
 {
   "schema": "spatialforge.scene/v2",
   "scene_id": "sf_office_work_area",
-  "title": "办公室工作区",
+  "title": "Office workspace",
   "objects": [
     {
       "id": "floor_a",
-      "label": "房间地面",
+      "label": "Room floor",
       "kind": "box",
       "size": [
         6.24,
@@ -31,7 +31,7 @@
     },
     {
       "id": "wall_n_a",
-      "label": "北墙",
+      "label": "North Wall",
       "kind": "box",
       "size": [
         6.24,
@@ -57,7 +57,7 @@
     },
     {
       "id": "wall_w_a",
-      "label": "西墙",
+      "label": "West Wall",
       "kind": "box",
       "size": [
         0.12,
@@ -83,7 +83,7 @@
     },
     {
       "id": "wall_e_a",
-      "label": "东墙",
+      "label": "East wall",
       "kind": "box",
       "size": [
         0.12,
@@ -109,7 +109,7 @@
     },
     {
       "id": "ceiling_a",
-      "label": "吊顶",
+      "label": "ceiling",
       "kind": "box",
       "size": [
         6.24,
@@ -128,7 +128,7 @@
     },
     {
       "id": "wall_s_a",
-      "label": "南墙（含3米窗洞）",
+      "label": "South wall (including 3m window opening)",
       "kind": "composite",
       "size": [
         6.24,
@@ -228,7 +228,7 @@
     },
     {
       "id": "window_s_a",
-      "label": "南窗",
+      "label": "South Window",
       "kind": "office_window",
       "size": [
         0.12,
@@ -259,7 +259,7 @@
     },
     {
       "id": "ground_ext_a",
-      "label": "窗外地面",
+      "label": "Ground outside window",
       "kind": "box",
       "size": [
         16.0,
@@ -285,7 +285,7 @@
     },
     {
       "id": "wall_ext_a",
-      "label": "窗外邻近建筑墙面",
+      "label": "Adjacent building wall outside window",
       "kind": "box",
       "size": [
         14.0,
@@ -316,7 +316,7 @@
     },
     {
       "id": "wall_sk_a_n",
-      "label": "北墙踢脚线",
+      "label": "Baseboard on north wall",
       "kind": "box",
       "size": [
         5.96,
@@ -335,7 +335,7 @@
     },
     {
       "id": "wall_sk_a_w",
-      "label": "西墙踢脚线",
+      "label": "Baseboard on west wall",
       "kind": "box",
       "size": [
         0.025,
@@ -354,7 +354,7 @@
     },
     {
       "id": "wall_sk_a_e",
-      "label": "东墙踢脚线",
+      "label": "East wall baseboard",
       "kind": "box",
       "size": [
         0.025,
@@ -373,7 +373,7 @@
     },
     {
       "id": "wall_sk_a_s1",
-      "label": "南墙踢脚线段一",
+      "label": "South wall baseboard segment 1",
       "kind": "box",
       "size": [
         1.38,
@@ -392,7 +392,7 @@
     },
     {
       "id": "wall_sk_a_s2",
-      "label": "南墙踢脚线段二",
+      "label": "South wall baseboard segment 2",
       "kind": "box",
       "size": [
         1.38,
@@ -411,7 +411,7 @@
     },
     {
       "id": "desk_a",
-      "label": "办公桌",
+      "label": "office desk",
       "kind": "office_desk",
       "size": [
         0.9,
@@ -430,7 +430,7 @@
     },
     {
       "id": "chair_a",
-      "label": "办公椅",
+      "label": "office chair",
       "kind": "office_chair",
       "size": [
         0.63123,
@@ -462,7 +462,7 @@
     },
     {
       "id": "monitor_a",
-      "label": "显示器",
+      "label": "display",
       "kind": "office_monitor",
       "size": [
         0.205,
@@ -494,7 +494,7 @@
     },
     {
       "id": "mug_a1",
-      "label": "马克杯1",
+      "label": "Mug 1",
       "kind": "mug",
       "size": [
         0.0924,
@@ -519,7 +519,7 @@
     },
     {
       "id": "mug_a2",
-      "label": "马克杯2",
+      "label": "Mug 2",
       "kind": "mug",
       "size": [
         0.0924,
@@ -544,7 +544,7 @@
     },
     {
       "id": "bookcase_a",
-      "label": "书柜",
+      "label": "Bookshelf",
       "kind": "office_bookcase",
       "size": [
         0.418,
@@ -563,7 +563,7 @@
     },
     {
       "id": "books_a1",
-      "label": "书组1",
+      "label": "book group 1",
       "kind": "office_books",
       "size": [
         0.18014,
@@ -588,7 +588,7 @@
     },
     {
       "id": "books_a2",
-      "label": "书组2",
+      "label": "Book set 2",
       "kind": "office_books",
       "size": [
         0.18014,
@@ -613,7 +613,7 @@
     },
     {
       "id": "books_a3",
-      "label": "单本书",
+      "label": "single book",
       "kind": "office_book",
       "size": [
         0.02,
@@ -638,7 +638,7 @@
     },
     {
       "id": "filecab_a",
-      "label": "文件柜",
+      "label": "file cabinet",
       "kind": "office_file_cabinet",
       "size": [
         0.703,
@@ -657,7 +657,7 @@
     },
     {
       "id": "lamp_a",
-      "label": "台灯",
+      "label": "Desk lamp",
       "kind": "office_lamp",
       "size": [
         0.21,
@@ -676,7 +676,7 @@
     },
     {
       "id": "cooler_a",
-      "label": "饮水机",
+      "label": "water dispenser",
       "kind": "office_water_cooler",
       "size": [
         0.34,
@@ -695,7 +695,7 @@
     },
     {
       "id": "plant_a",
-      "label": "盆栽",
+      "label": "Potted plant",
       "kind": "office_plant",
       "size": [
         1.30492,
@@ -714,7 +714,7 @@
     },
     {
       "id": "bin_a",
-      "label": "收纳箱",
+      "label": "storage box",
       "kind": "bin",
       "size": [
         0.198,
@@ -1042,14 +1042,14 @@
   "semantic_layers": [
     {
       "id": "asset_kind",
-      "name": "官方资产类别",
+      "name": "Official asset category",
       "authority": "simulator"
     }
   ],
   "assumptions": [
-    "家具尺寸取自 Isaac 官方资产库 USD 几何界，物理参数未标定。",
-    "马克杯/书/收纳bin 的质量与摩擦为合成先验，沉降与接触以本次仿真回执为准。",
-    "光照为渲染起始设置，不是校准照度；不声称真实测量。"
+    "Furniture dimensions are taken from the Isaac official asset library USD geometry bounds; physical parameters are not calibrated.",
+    "Mass and friction for mugs/books/storage bins are synthetic priors; settling and contact are based on this simulation's receipt.",
+    "Lighting is the initial rendering setting, not calibrated illuminance; no claim of real measurement."
   ],
   "provenance": {
     "sources": [

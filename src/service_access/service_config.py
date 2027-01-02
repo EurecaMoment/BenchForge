@@ -1,5 +1,6 @@
 """Shared service configuration rules, without model or database initialization."""
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -8,21 +9,23 @@ from urllib.parse import urlsplit
 
 _ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%")
 PATH_ENVIRONMENT = {
+    'dispatch_pause_file': 'BENCHFORGE_DISPATCH_PAUSE_FILE',
     'artifacts': 'BENCHFORGE_ARTIFACTS',
     'harness': 'BENCHFORGE_HARNESS',
     'models_config': 'BENCHFORGE_MODELS_CONFIG',
     'task_root': 'BENCHFORGE_TASK_ROOT',
     'scene_policy_path': 'BENCHFORGE_SCENE_POLICY',
+    'isaac_cpu_python': 'BENCHFORGE_ISAAC_CPU_PYTHON',
 }
 
 
 def environment_value(name, default=None, *, environ=None):
-    """从显式环境或当前进程读取变量，不写入全局环境。"""
+    """Read variables from explicit environment or current process; do not write to global environment."""
     return (os.environ if environ is None else environ).get(name, default)
 
 
 def _reject_duplicate_keys(pairs):
-    """拒绝配置内重复键，避免服务和客户端得到不同含义。"""
+    """Reject duplicate keys in configuration to prevent divergent semantics for services and clients."""
     result = {}
     for key, value in pairs:
         if key in result:
@@ -31,19 +34,31 @@ def _reject_duplicate_keys(pairs):
     return result
 
 
+def _reject_nonfinite(value):
+    raise ValueError(f'configuration contains a non-finite JSON number: {value}')
+
+
+def _finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        _reject_nonfinite(value)
+    return number
+
+
 def read_json(path):
-    """读取 UTF-8 配置，并在每层对象校验键的唯一性。"""
+    """Read strict JSON configuration, validating key uniqueness and numerical finiteness."""
     return json.loads(Path(path).expanduser().resolve().read_text(encoding='utf-8'),
-                      object_pairs_hook=_reject_duplicate_keys)
+                      object_pairs_hook=_reject_duplicate_keys,
+                      parse_constant=_reject_nonfinite, parse_float=_finite_float)
 
 
 def expand_environment(value, environ=None):
-    """展开三种环境变量引用，缺少变量时报错而不留下占位符。"""
+    """Expand three types of environment variable references, erroring on missing variables without leaving placeholders."""
     if not isinstance(value, str):
         raise ValueError('configuration path/value must be a string')
 
     def replace(match):
-        """按变量名取值，保留显式提供的空字符串。"""
+        """Retrieve value by variable name, preserving explicitly provided empty strings."""
         name = next(part for part in match.groups() if part is not None)
         resolved = environment_value(name, environ=environ)
         if resolved is None:
@@ -53,25 +68,28 @@ def expand_environment(value, environ=None):
     return _ENV_REFERENCE.sub(replace, value)
 
 
-def resolve_path(value, config_path, environ=None):
-    """展开用户目录和变量，再相对配置文件位置解析路径。"""
+def resolve_path(value, config_path, environ=None, *, resolve_leaf=True):
+    """Expand user directories and variables, then resolve paths relative to the configuration file location."""
     path = Path(expand_environment(os.fspath(value), environ)).expanduser()
-    return (path if path.is_absolute() else Path(config_path).parent / path).resolve()
+    path = path if path.is_absolute() else Path(config_path).parent / path
+    return path.resolve() if resolve_leaf else path.parent.resolve() / path.name
 
 
 def resolve_service_config_file(path):
-    """解析显式配置文件入口，保持调用者自定义位置的兼容性。"""
-    return Path(expand_environment(os.fspath(path))).expanduser().resolve()
+    """Parse explicit configuration file entries, maintaining compatibility with caller-defined locations."""
+    from service_access.configuration_generation import resolve_projection
+
+    return resolve_projection(Path(expand_environment(os.fspath(path))).expanduser())
 
 
 def _document(path):
-    """合并公开的单层 service_config 引用，并保留既有冲突保护规则。"""
+    """Merge public single-layer service_config references, retaining existing conflict protection rules."""
     path = resolve_service_config_file(path)
     config = read_json(path)
     if not isinstance(config, dict):
         raise ValueError('BenchForge service configuration must be a JSON object')
     if config.get('service_config'):
-        base_path = resolve_path(config['service_config'], path)
+        base_path = resolve_service_config_file(resolve_path(config['service_config'], path))
         base = read_json(base_path)
         if not isinstance(base, dict):
             raise ValueError('Referenced BenchForge service configuration must be a JSON object')
@@ -84,7 +102,7 @@ def _document(path):
 
 
 def _service_url(config):
-    """统一服务地址优先级，保留显式主机名并校验协议与端口。"""
+    """Unify service address priority, preserving explicit hostnames and validating protocol and port."""
     value = environment_value('BENCHFORGE_SERVICE_URL') or config.get('service_url')
     if value:
         url = expand_environment(str(value)).rstrip('/')
@@ -111,7 +129,7 @@ def _service_url(config):
 
 
 def _operator_token(config, required):
-    """按同一优先级解析操作者凭据，保持只读查询可选凭据的能力。"""
+    """Resolve operator credentials with the same priority, maintaining the ability to make read-only queries optional."""
     env_name = config.get('operator_token_env')
     if env_name:
         env_name = expand_environment(str(env_name))
@@ -126,7 +144,7 @@ def _operator_token(config, required):
 
 
 def _execution_policy(config, path, required):
-    """统一执行模式与策略路径发现，仅在生产入口要求完整场景策略。"""
+    """Unify execution mode and policy path discovery, requiring full scenario policies only at production entry points."""
     configured = config.get('execution_mode')
     environment = environment_value('BENCHFORGE_EXECUTION_MODE')
     if configured is not None and environment is not None and configured != environment:
@@ -158,12 +176,14 @@ def _execution_policy(config, path, required):
 
 
 def load_common_config(path, *, require_operator_token=True, require_scene_policy=True):
-    """集中解析配置继承、路径、环境、服务地址、凭据和执行策略。"""
+    """Centrally resolve configuration inheritance, paths, environments, service addresses, credentials, and execution policies."""
     config, path = _document(path)
     for field, variable in PATH_ENVIRONMENT.items():
         value = environment_value(variable, config.get(field))
         if value is not None:
-            config[field] = str(resolve_path(value, path))
+            # Invoking a Python venv via its executable symlink selects that
+            # venv. Resolving the final component skips its installed packages.
+            config[field] = str(resolve_path(value, path, resolve_leaf=field != 'isaac_cpu_python'))
     config['service_url'] = _service_url(config)
     config['operator_token'] = _operator_token(config, require_operator_token)
     _execution_policy(config, path, require_scene_policy)

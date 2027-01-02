@@ -8,14 +8,14 @@ from service_access.resource_files import (
 )
 
 _UNRESOLVED_DESIGN = object()
-_DECLARATION_METADATA = {'plan_path', 'plan_version', 'authority', 'iteration_rule', 'scene_style'}
+_DECLARATION_METADATA = {'plan_path', 'plan_version', 'authority', 'iteration_rule', 'scene_style', 'object_bindings'}
 
 DETAIL_FIELDS = ('purpose', 'reason', 'simplifications', 'retained_constraints', 'excluded_claims')
 
 
-# 受限读取有所有权的JSON资源，同时返回该读取版本。
+# Perform restricted reads of owned JSON resources, returning the read version.
 def _document(path, root=None):
-    raw, version = read_owned_resource(path, limit=2 * 1024 * 1024, artifact_root=root)
+    raw, version = read_owned_resource(path, limit=16 * 1024 * 1024, artifact_root=root)
     return json.loads(raw.decode('utf-8-sig')), version
 
 
@@ -31,18 +31,18 @@ def scene_review_task(brief):
             'public_observations': assessment.get('questions', {}).get('public_observations')}
 
 
-# 按当前访问范围解析自有资源路径，并按需要求文件存在。
+# Resolve owned resource paths within the current access scope, requiring file existence as needed.
 def _resource(path, root=None, *, must_exist=True):
     return resolve_owned_resource(None, root, path, must_exist=must_exist)
 
 
-# 判断解析后的路径是否位于策略明确排除的任一目录下。
+# Determine if the resolved path resides within any directory explicitly excluded by policy.
 def path_is_excluded(path, policy):
     source = Path(path).resolve()
     return any(source.is_relative_to(Path(root).resolve()) for root in policy.get('excluded_paths', []))
 
 
-# 递归检查声明是否引用已排除的任务、运行、场景组或文件路径。
+# Recursively check if declarations reference excluded tasks, runs, scene groups, or file paths.
 def references_excluded_source(value, policy):
     if isinstance(value, dict):
         return any(references_excluded_source(child, policy) for child in value.values())
@@ -58,7 +58,7 @@ def references_excluded_source(value, policy):
 
 
 
-# 验证设计与几何简化例外的绑定、对象声明及资产表示要求。
+# Validate bindings, object declarations, and asset representation requirements for design and geometry simplification exceptions.
 def validate_geometry_declarations(scenes):
     from capabilities.scene_authoring.contracts.requirements import validate_asset_requirements
     declarations = scenes.get('geometry_exceptions', [])
@@ -88,7 +88,7 @@ def validate_geometry_declarations(scenes):
         seen.add((design, scene))
         for key in DETAIL_FIELDS:
             if (not isinstance(value.get(key), str) or not value[key].strip() or
-                    value[key].strip().casefold() in {'无', 'none', 'todo', 'tbd', '待填写', 'n/a'}):
+                    value[key].strip().casefold() in {'None', 'none', 'todo', 'tbd', 'To Be Filled', 'n/a'}):
                 raise ValueError('Geometry exception needs concrete ' + key + ' in the scene plan')
         ids = value.get('object_ids')
         if (not isinstance(ids, list) or not ids or
@@ -98,11 +98,15 @@ def validate_geometry_declarations(scenes):
     return declarations
 
 
-# 解析场景唯一关联的已保存生产计划，并验证路径、排除策略及设计身份。
+# Parse the saved production plan uniquely associated with the scene, validating paths, exclusion policies, and design identity.
 def saved_design(program, policy=None):
     references = [row for row in program.get('provenance', {}).get('sources', [])
                   if isinstance(row, dict) and row.get('kind') == 'scene_plan']
     if not references:
+        from service_access.access_scope import current_access
+        access = current_access()
+        if access and access.scene_assignment:
+            raise ValueError('This scene worker must reference its assigned S1 design in SceneProgram provenance')
         return None
     if len(references) != 1:
         raise ValueError('Reference one saved scene production plan')
@@ -112,6 +116,9 @@ def saved_design(program, policy=None):
                          '{"kind":"scene_plan","path":"<returned plan path>",'
                          '"scene_design_id":"<design id>"}. '
                          'Repair provenance.sources in the scene program; do not recreate the plan.')
+    from service_access.access_scope import current_access
+    from service_access.scene_delegation import check_assignment
+    check_assignment(current_access(), reference['path'], reference.get('scene_design_id'))
     path = Path(reference['path'])
     if not path.is_absolute():
         raise ValueError('Scene plan must be an existing saved JSON document')
@@ -133,7 +140,7 @@ def saved_design(program, policy=None):
     return scenes, next(row for row in scenes['designs'] if row['id'] == design), path
 
 
-# 读取当前场景精确匹配的几何简化声明，附上计划版本并标明其声明性质。
+# Read geometry simplification declarations exactly matching the current scene, attaching plan versions and marking their declarative nature.
 def geometry_exception(program, policy=None, *, resolved_design=_UNRESOLVED_DESIGN):
     saved = saved_design(program, policy) if resolved_design is _UNRESOLVED_DESIGN else resolved_design
     if not saved:return None
@@ -151,7 +158,7 @@ def geometry_exception(program, policy=None, *, resolved_design=_UNRESOLVED_DESI
 _REVIEW_DIRECTIONS = {'left', 'right', 'front', 'back', 'above', 'below'}
 
 
-# 将空间参考向量校验为三个有限坐标，排除布尔与非数值输入。
+# Validate spatial reference vectors as three finite coordinates, excluding boolean and non-numeric inputs.
 def _review_reference_vector(value, name):
     if (not isinstance(value, (list, tuple)) or len(value) != 3 or
             any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in value)):
@@ -159,12 +166,12 @@ def _review_reference_vector(value, name):
     return tuple(float(v) for v in value)
 
 
-# 计算两个空间参考向量的点积。
+# Compute the dot product of two spatial reference vectors.
 def _review_reference_dot(a, b):
     return sum(x*y for x, y in zip(a, b))
 
 
-# 将非退化空间参考向量归一化为单位方向。
+# Normalize non-degenerate spatial reference vectors to unit directions.
 def _review_reference_unit(a, name):
     length = math.sqrt(_review_reference_dot(a, a))
     if length <= 1e-8:
@@ -172,7 +179,7 @@ def _review_reference_unit(a, name):
     return tuple(v/length for v in a)
 
 
-# 验证文字或结构化空间参考，检查世界向上方向、命名坐标系和对象绑定。
+# Validate textual or structured spatial references, checking world up direction, named coordinate systems, and object bindings.
 def validate_reference(design, object_ids=None):
     reference = design.get('spatial_reference')
     if reference is None:
@@ -227,7 +234,59 @@ def validate_reference(design, object_ids=None):
     return reference
 
 
-# 汇总场景简报中的标题、布局、硬性要求、物理假设和空间参考问题。
+def planned_object_issues(design):
+    """Validate the references S2 will need before saving a new S1 assessment."""
+    from capabilities.scene_authoring.contracts.scene_program import SCENE_OBJECT_ID
+
+    seen = set()
+    for index, role in enumerate(design['object_roles']):
+        key = role['object_id']
+        field = f'object_roles[{index}].object_id'
+        if not re.fullmatch(SCENE_OBJECT_ID, key):
+            yield field, f'{key!r} needs a stable ASCII ID (letter or underscore first, up to 64 characters); keep the display name in the role text'
+        elif key in seen:
+            yield field, f'{key!r} already identifies another object role in this scene'
+        seen.add(key)
+    for index, row in enumerate(design['relations']):
+        for field in ('source', 'target'):
+            key = row[field]
+            implicit_ground = field == 'target' and key == 'ground' and row['type'] in ('supported_by', 'clearance')
+            if key not in seen and not implicit_ground:
+                yield f'relations[{index}].{field}', f'{key!r} must match a declared object_roles ID (supported_by and clearance can target ground)'
+    cameras = design.get('cameras')
+    if isinstance(cameras, list):
+        for index, camera in enumerate(cameras):
+            if not isinstance(camera, dict) or 'required_object_ids' not in camera:
+                continue
+            targets = camera['required_object_ids']
+            field = f'cameras[{index}].required_object_ids'
+            if not isinstance(targets, list) or not targets:
+                yield field, 'must list the required object_roles IDs'
+                continue
+            visited = set()
+            for position, target in enumerate(targets):
+                if not isinstance(target, str) or target not in seen or target in visited:
+                    yield f'{field}[{position}]', 'must match a distinct declared object_roles ID'
+                if isinstance(target, str):
+                    visited.add(target)
+    reference = design.get('spatial_reference')
+    if isinstance(reference, dict):
+        for i, frame in enumerate(reference['frames']):
+            for field in ('origin_object_id', 'observer_object_id', 'facing_target_object_id'):
+                if field in frame and frame[field] not in seen:
+                    yield f'spatial_reference.frames[{i}].{field}', 'must match a declared object_roles ID'
+
+
+def brief_with_summary(design):
+    """Read the intended layout and purpose from an older assessment."""
+    if 'summary' not in design:
+        purpose, layout = design.get('purpose'), design.get('layout')
+        if all(isinstance(value, str) and value.strip() for value in (purpose, layout)):
+            return {**design, 'summary': purpose.strip() + '\n' + layout.strip()}
+    return design
+
+
+# Summarize titles, layouts, hard requirements, physical assumptions, and spatial reference issues from scenario briefs.
 def validate_scene_brief(design, object_ids=None):
     from capabilities.scene_authoring.contracts.requirements import requirement_stages
     problems = []
@@ -237,9 +296,9 @@ def validate_scene_brief(design, object_ids=None):
         if not isinstance(design.get(key), str) or not design[key].strip():
             problems.append('/' + key + ': ' + message)
     for key in ('hard_requirements', 'physical_assumptions'):
-        rows = design.get(key)
-        if not isinstance(rows, list) or not rows or any(not isinstance(row, str) or not row.strip() for row in rows):
-            problems.append('/' + key + ': Scene brief needs concrete ' + key)
+        rows = design.get(key, [])
+        if not isinstance(rows, list) or any(not isinstance(row, str) or not row.strip() for row in rows):
+            problems.append('/' + key + ': Use an array of nonempty statements if this field is applicable')
     try:
         requirement_stages(design)
     except (ValueError, KeyError, TypeError) as error:
@@ -269,6 +328,15 @@ def validate_scene_brief(design, object_ids=None):
                 problems.append(f'/relations/{index}: Scene brief needs concrete typed spatial relations')
                 valid_relations = False
                 continue
+            if 'purpose' in row:
+                from capabilities.scene_authoring.validation.support_relations import relation_requires_measurement
+
+                if (row['purpose'] not in ('measurement', 'staging')
+                        or (row['purpose'] == 'staging' and (
+                            row['type'] not in ('supported_by', 'mounted_to')
+                            or relation_requires_measurement(row)
+                            or any(key in row for key in ('reference_frame', 'expected_direction'))))):
+                    problems.append(f'/relations/{index}/purpose: staging is only for unmeasured support or mounting suggestions')
             if object_ids is not None:
                 if row['type'] == 'mounted_to' and row['target'] == 'ground' and 'ground' not in object_ids:
                     problems.append(
@@ -287,7 +355,44 @@ def validate_scene_brief(design, object_ids=None):
     return design
 
 
-# 根据冻结的生产证据校验修订简报继承的硬性要求，允许软性设计调整。
+def is_initial_design_note(brief):
+    """Old S1 templates put planned workspace images into the first revision.
+
+    A workspace draft is never a capture origin. Only accept a single initial
+    design note without any parent, native receipt, or service artifact.
+    """
+    history = brief.get('revision_history')
+    if brief.get('previous_capture_directory') or not isinstance(history, list) or len(history) != 1:
+        return False
+    row = history[0]
+    if (not isinstance(row, dict) or type(row.get('revision')) is not int or
+            row['revision'] != 1 or row.get('previous_attempt')):
+        return False
+    directory = row.get('evidence_directory')
+    refs = row.get('evidence_refs')
+    if (not isinstance(directory, str) or not directory or Path(directory).is_absolute()
+            or '..' in Path(directory).parts or not isinstance(refs, list) or not refs):
+        return False
+    for ref in refs:
+        if not isinstance(ref, dict) or not isinstance(ref.get('path'), str):
+            return False
+        image = Path(ref['path'])
+        if (image.is_absolute() or '..' in image.parts or 'capture' in image.parts
+                or not image.is_relative_to(directory) or image.suffix.lower() not in {'.png', '.jpg', '.jpeg'}):
+            return False
+    return True
+
+
+def previous_capture(brief):
+    """Resolve exactly the same parent for preflight, admission and source audit."""
+    if is_initial_design_note(brief):
+        return None
+    history = brief.get('revision_history') or []
+    return brief.get('previous_capture_directory') or (
+        history[-1].get('evidence_directory') if history else None
+    )
+
+
 def validate_brief_revision(design, path, root=None):
     """A declared revision inherits hard requirements from frozen production.
 
@@ -298,7 +403,7 @@ def validate_brief_revision(design, path, root=None):
     if not isinstance(history,list) or any(not isinstance(row,dict) for row in history):
         raise ValueError('Scene brief revision_history must be an array of revision records')
     previous=design.get('previous_capture_directory')
-    if not previous and not history:
+    if not previous and (not history or is_initial_design_note(design)):
         return
     if not previous:
         if len(history)>1 or any(isinstance(row,dict) and (row.get('previous_attempt') or
@@ -314,7 +419,7 @@ def validate_brief_revision(design, path, root=None):
     previous_history=[]
     if file.is_file():
         frozen,_=_document(file,root)
-        if not set(frozen.get('hard_requirements',[])) <= set(design['hard_requirements']):
+        if not set(frozen.get('hard_requirements',[])) <= set(design.get('hard_requirements', [])):
             raise ValueError('Scene brief revision must preserve every original hard requirement')
         previous_history=frozen.get('revision_history',[])
         if not isinstance(previous_history,list) or history[:-1]!=previous_history:
@@ -356,7 +461,7 @@ def validate_brief_revision(design, path, root=None):
     if directory.resolve()==path.parent.resolve():raise ValueError('Preserve prior capture evidence in a separate revision')
 
 
-# 已知父场景存在时要求保留其简报继承关系，防止省略修订信息绕过约束。
+# Require preservation of briefing inheritance when a known parent scene exists, preventing constraint bypass via omitted revision info.
 def require_prior_brief(brief, directory, root=None):
     """A known captured parent cannot be detached by omitting revision metadata."""
     directory=_resource(directory,root,must_exist=False)
@@ -377,7 +482,7 @@ def require_prior_brief(brief, directory, root=None):
     raise ValueError('Scene revision must reference the frozen brief of its captured parent')
 
 
-# 解析已准入的冻结场景目录，即使尚未产生采集也允许恢复该输入。
+# Parse admitted frozen scene directories, allowing recovery of this input even if no capture has been generated.
 def capture_retry_directory(root, task_id, revision=None):
     """Admitted frozen input can be recovered before any capture exists."""
     if not re.fullmatch(r'sf_[a-zA-Z0-9_-]+\.scene\d+',str(task_id)):
@@ -395,7 +500,7 @@ def capture_retry_directory(root, task_id, revision=None):
     return directory
 
 
-# 解析重审目录，并要求其中已有准入的原生采集回执。
+# Parse the review catalog and require existing native collection receipts for admitted items.
 def review_retry_directory(root, task_id):
     directory=capture_retry_directory(root,task_id)
     report=directory/'capture/report.json'
@@ -404,7 +509,7 @@ def review_retry_directory(root, task_id):
     return directory
 
 
-# 比较计划版本或场景设计快照，判断既有验收是否仍适用于当前设计。
+# Compare plan versions or scenario design snapshots to determine if existing acceptances still apply to the current design.
 def plan_declaration_current(declaration):
     """Reuse acceptance after edits that do not change this scene's design.
 
@@ -425,12 +530,62 @@ def plan_declaration_current(declaration):
         else:
             saved = next((row for row in scenes.get('designs', []) if row.get('id') == declaration.get('id')), None)
         expected = {key: value for key, value in declaration.items() if key not in _DECLARATION_METADATA}
-        return saved is not None and saved == expected
+        return saved is not None and bind_brief_objects(saved, declaration.get('object_bindings')) == expected
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
 
 
-# 从已保存设计解析并验证场景简报，保留父场景要求和计划来源。
+# Parse and validate scene briefs from saved designs, preserving parent scene requirements and plan sources.
+def bind_brief_objects(design, bindings):
+    """Resolve authored object identities while keeping all planned requirements."""
+    if not bindings:
+        return design
+
+    def row_with_ids(row, fields):
+        return {**row, **{key: bindings[row[key]] for key in fields if row.get(key) in bindings}}
+
+    result = {**design}
+    if 'object_roles' in design:
+        result['object_roles'] = [row_with_ids(row, ('object_id',)) for row in design['object_roles']]
+    if 'relations' in design:
+        result['relations'] = [row_with_ids(row, ('source', 'target')) for row in design['relations']]
+    reference = design.get('spatial_reference')
+    if isinstance(reference, dict):
+        result['spatial_reference'] = {
+            **reference,
+            'frames': [row_with_ids(row, ('origin_object_id', 'observer_object_id', 'facing_target_object_id'))
+                       for row in reference['frames']],
+        }
+    return result
+
+
+def brief_object_bindings(program, design, object_ids):
+    sources = [row for row in program.get('provenance', {}).get('sources', [])
+               if isinstance(row, dict) and row.get('kind') == 'scene_brief_object_bindings']
+    if not sources:
+        return {}
+    if len(sources) != 1 or sources[0].get('scene_design_id') != design['id']:
+        raise ValueError('Object bindings must name this one saved S1 design')
+    bindings = sources[0].get('bindings')
+    names = {row['object_id'] for row in design['object_roles']}
+    for row in design['relations']:
+        names.update((row['source'], row['target']))
+    reference = design.get('spatial_reference')
+    if isinstance(reference, dict):
+        for frame in reference['frames']:
+            names.update(frame[key] for key in ('origin_object_id', 'observer_object_id', 'facing_target_object_id')
+                         if key in frame)
+    if not any(row['object_id'] == 'ground' for row in design['object_roles']):
+        names.discard('ground')
+    if (not isinstance(bindings, dict) or not bindings or not bindings.keys() <= names
+            or any(not isinstance(target, str) or target not in object_ids for target in bindings.values())):
+        raise ValueError('Object bindings must map exact S1 names to existing SceneProgram object IDs')
+    resolved = [bindings.get(name, name) for name in names]
+    if len(set(resolved)) != len(resolved):
+        raise ValueError('Different S1 objects must bind to distinct SceneProgram object IDs')
+    return bindings
+
+
 def scene_brief(program, policy=None, root=None, *, resolved_design=_UNRESOLVED_DESIGN):
     saved = saved_design(program, policy) if resolved_design is _UNRESOLVED_DESIGN else resolved_design
     if not saved:
@@ -438,20 +593,27 @@ def scene_brief(program, policy=None, root=None, *, resolved_design=_UNRESOLVED_
             raise ValueError('Save a titled, detailed scene brief in the production plan before scene submission')
         return None
     _, design, path = saved
+    design = brief_with_summary(design)
     if not ((policy or {}).get('require_scene_brief') or (policy or {}).get('enforce_realism')) and 'summary' not in design:return None
+    object_ids = {obj['id'] for obj in program['objects']}
     try:
-        validate_scene_brief(design, {obj['id'] for obj in program['objects']})
+        bindings = brief_object_bindings(program, design, object_ids)
+        resolved = bind_brief_objects(design, bindings)
+        validate_scene_brief(resolved, object_ids)
     except ValueError as error:
         raise ValueError(
-            f"Saved scene plan {path} design {design['id']!r} is incompatible with this program: {error}"
+            f"Saved scene plan {path} design {design['id']!r} is incompatible with this program: {error} "
+            'Resolve object identity in SceneProgram provenance with scene_brief_object_bindings. '
+            'Keep the saved S1 plan unchanged.'
         ) from error
     if root:
         for source in program.get('provenance',{}).get('sources',[]):
             if not isinstance(source,dict) or source.get('kind')!='original_scene':continue
             task=source.get('task_id','');revision=source.get('revision',0)
             if re.fullmatch(r'sf_[a-zA-Z0-9_-]+\.scene\d+',str(task)) and type(revision) is int and revision>=0:
-                require_prior_brief(design,Path(root)/task/('revision_'+str(revision)),root)
+                require_prior_brief(resolved,Path(root)/task/('revision_'+str(revision)),root)
     validate_brief_revision(design,path,root)
-    return {**design, 'plan_path': str(path.resolve()), 'plan_version': owned_resource_version(path,artifact_root=root),
+    return {**resolved, **({'object_bindings': bindings} if bindings else {}),
+            'plan_path': str(path.resolve()), 'plan_version': owned_resource_version(path,artifact_root=root),
             'authority': 'versioned scene design, not captured physical truth',
             'iteration_rule': 'repair scene to brief; revise omissions from actual evidence; preserve user hard requirements and failed evidence'}

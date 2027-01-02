@@ -10,7 +10,7 @@ test('retiring private folders preserves user registrations, artifact links, and
   const store = {table, workspaceRoot: root, hostId: 'h', ownerId: 'o'};
   const records = new Map();
   for (const [sessionId, title, members] of [
-    ['a', 'BenchForge', ['a']], ['b', 'BenchForge', ['b']], ['c', '我的工作区', ['c']],
+    ['a', 'BenchForge', ['a']], ['b', 'BenchForge', ['b']], ['c', 'My workspace', ['c']],
     ['d', 'BenchForge', ['d', 'other']], ['empty', 'BenchForge', []], ['pending', 'BenchForge', ['pending']],
   ]) {
     const rootPath = path.join(root, sessionId);
@@ -18,7 +18,7 @@ test('retiring private folders preserves user registrations, artifact links, and
     records.set(sessionId, {id: 'old-' + sessionId, title, path: rootPath, sessionIds: members});
   }
   table.get('pending').state = 'reserved';
-  records.set('example', {id: 'example', title: 'BenchForge 示例', path: path.resolve('example'), sessionIds: ['sample']});
+  records.set('example', {id: 'example', title: 'BenchForge example', path: path.resolve('example'), sessionIds: ['sample']});
   records.set('user', {id: 'user', title: 'BenchForge', path: path.resolve('project'), sessionIds: []});
   let interrupted = false;
   const registry = {list: () => [...records.values()], delete: async id => {

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {within} from './workspaces.mjs';
 
-/** 只撤销旧插件为单个会话登记的默认侧栏条目；文件和 DSH 会话由各自的宿主管理。 */
+/** Revoke only the default sidebar entries registered by the legacy plugin for a single session; files and DSH sessions are managed by their respective hosts. */
 export async function retireSessionRegistrations(store, registry) {
   const byPath = new Map([...store.table.entries()].map(([, row]) => [row.rootPath, row]));
   for (const entry of registry.list()) {
@@ -9,13 +9,13 @@ export async function retireSessionRegistrations(store, registry) {
     if (!row || row.registeredProject || row.state !== 'active' || row.hostId !== store.hostId || row.ownerId !== store.ownerId ||
         row.rootPath !== path.join(store.workspaceRoot, row.workspaceId) ||
         entry.title !== 'BenchForge' || entry.sessionIds.length !== 1 || entry.sessionIds[0] !== row.sessionId) continue;
-    // 旧工作台工件链接包含注册表 ID。先保存 ID，重试迁移时仍可解析已有链接。
+    // Legacy workbench artifact links include registry IDs. Save IDs first to ensure existing links remain resolvable during migration retries.
     await store.table.put(row.sessionId, {...row, artifactRootId: entry.id});
     await registry.delete(entry.id);
   }
 }
 
-/** 从受管绑定提供当前会话族的文件根目录，其他显式工作区继续由 DSH 管理。 */
+/** Provide the file root directory for the current session family from managed bindings; other explicit workspaces continue to be managed by DSH. */
 export function lookupWorkspaceRoots(store, registry, sessionIds, configuredPaths = []) {
   const publicRoots = [...registry.list(), ...configuredPaths.map(directory => ({
     id: 'path:' + directory, path: directory, title: path.basename(directory),

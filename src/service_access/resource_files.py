@@ -13,7 +13,7 @@ from service_access.runtime_config import environment_value
 from storage.confined_files import open_read
 
 
-# 核验文件属于当前会话工作区或已授权私有资源，返回安全路径及描述符读取根。
+# Verify that files belong to the current session workspace or authorized private resources, returning safe paths and descriptor read roots.
 def _resource(engine, artifact_root, file, *, must_exist):
     access = current_access()
     path = Path(file).expanduser()
@@ -27,6 +27,12 @@ def _resource(engine, artifact_root, file, *, must_exist):
     resolved = candidate.resolve()
     if resolved.is_relative_to(workspace):
         return workspace_path(candidate, must_exist=must_exist), workspace
+    grant = access.scene_assignment
+    if grant and resolved == candidate and str(candidate) in (
+            grant['plan_path'], *grant.get('prior_plan_paths', [])):
+        from service_access.scene_delegation import assignment_owner
+        owner = assignment_owner(engine or engine_for(), access)
+        return candidate.resolve(strict=must_exist), Path(owner.root_path)
     configured = artifact_root or environment_value('BENCHFORGE_ARTIFACTS')
     if not configured:
         raise PermissionError('Production evidence requires its configured artifact root')
@@ -55,13 +61,13 @@ def _resource(engine, artifact_root, file, *, must_exist):
     return resolved, root
 
 
-# 只解析并授权资源位置；实际读取字节须使用防竞争的打开接口。
+# Resolve and authorize resource locations only; actual byte reading must use race-condition-safe open interfaces.
 def resolve_owned_resource(engine, artifact_root, file, *, must_exist=True):
     """Authorize a location; consumers must use open_owned_resource for bytes."""
     return _resource(engine, artifact_root, file, must_exist=must_exist)[0]
 
 
-# 在授权后通过固定根目录打开资源，提供生命周期受控的二进制流。
+# Open resources via a fixed root directory after authorization, providing lifecycle-controlled binary streams.
 @contextmanager
 def open_owned_resource(file, *, engine=None, artifact_root=None):
     path, root = _resource(engine, artifact_root, file, must_exist=True)
@@ -73,7 +79,7 @@ def open_owned_resource(file, *, engine=None, artifact_root=None):
             yield stream
 
 
-# 受限读取同一文件描述符的完整快照，并返回对应大小及修改时间版本。
+# Perform restricted reads of full snapshots from the same file descriptor, returning corresponding size and modification time versions.
 def read_owned_resource(file, *, limit, engine=None, artifact_root=None):
     """Return a bounded snapshot and the version of that same file descriptor."""
     with open_owned_resource(file, engine=engine, artifact_root=artifact_root) as stream:
@@ -84,7 +90,7 @@ def read_owned_resource(file, *, limit, engine=None, artifact_root=None):
     return content, [metadata.st_size, metadata.st_mtime_ns]
 
 
-# 打开已授权资源后从同一文件描述符取得大小和修改时间版本。
+# After opening an authorized resource, obtain size and modification time version from the same file descriptor.
 def owned_resource_version(file, *, engine=None, artifact_root=None):
     with open_owned_resource(file, engine=engine, artifact_root=artifact_root) as stream:
         metadata = os.fstat(stream.fileno())

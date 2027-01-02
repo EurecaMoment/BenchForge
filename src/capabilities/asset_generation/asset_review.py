@@ -21,7 +21,9 @@ Judge only what is visibly supported by the image and the user's requested
 object/function. Do not infer hidden 3D geometry, mass, material coefficients,
 or simulator ground truth. Check object identity, requested visible state
 (including words such as closed/open, folded/unfolded, empty/full), completeness,
-single-object presentation, and obvious generation artifacts.
+single-object presentation, and obvious generation artifacts. Mark acceptable=false
+only for a specific identity mismatch, required state mismatch, or severely
+missing/damaged object structure. Ordinary appearance differences are advisory.
 Return only JSON:
 {"acceptable":boolean,"identity_match":boolean,"state_match":boolean,
 "completeness":1,"issues":[string],"repair_prompt":string}
@@ -33,7 +35,7 @@ REQUEST:
 """
 
 
-# 从生成记录、显式引用或注册目录找到可读参考图，缺失时报告错误。
+# Locate readable reference images from generation records, explicit references, or registered catalogs, reporting errors if missing.
 def _asset_image(asset: dict[str, Any]) -> Path:
     files = asset.get("files") or {}
     source_work = Path(asset.get("source_work", ""))
@@ -50,7 +52,7 @@ def _asset_image(asset: dict[str, Any]) -> Path:
     raise FileNotFoundError("generated asset has no readable reference.png")
 
 
-# 调用视觉模型审查参考图，并校验语义结论及修复建议的字段类型。
+# Invoke vision model to review reference images, validate semantic conclusions, and check field types for repair suggestions.
 def _review(prompt: dict[str, Any], image: Path, trace: Path) -> dict[str, Any]:
     text = json.dumps(prompt, ensure_ascii=False, indent=2)
     result = completion(_REVIEW_PROMPT + text, trace, [image], max_tokens=3000)
@@ -70,18 +72,7 @@ def _review(prompt: dict[str, Any], image: Path, trace: Path) -> dict[str, Any]:
     return result
 
 
-# 为候选资产附上参考图位置，兼容尚未记录注册目录的旧记录。
-def _candidate_with_image(asset: dict[str, Any], image: Path) -> dict[str, Any]:
-    result = dict(asset)
-    result["reference_image"] = str(image)
-    # registry_dir allows review of records returned by old generation code,
-    # where files were summarized but not explicitly linked.
-    if asset.get("asset_id"):
-        result.setdefault("registry_dir", str(Path(image).parent))
-    return result
-
-
-# 审查资产可见语义，按授权最多生成一次修复候选，并持久化最终选择及质量反馈。
+# Review asset visibility semantics, generate at most one repair candidate per authorization, and persist the final selection and quality feedback.
 def review_generated_asset(tools, spec: dict[str, Any], asset: dict[str, Any], work, stop, *, repair=True):
     """Review an asset and, at most once, create a semantically repaired candidate.
 
@@ -95,11 +86,18 @@ def review_generated_asset(tools, spec: dict[str, Any], asset: dict[str, Any], w
     work.mkdir(parents=True, exist_ok=True)
     selection_path = work / "selection.json"
     if selection_path.is_file():
-        return json.loads(selection_path.read_text(encoding="utf-8"))["selected"]
+        previous = json.loads(selection_path.read_text(encoding="utf-8"))
+        selected = previous['selected']
+        if (selected.get('quality', {}).get('semantic_review') != 'unreviewed'
+                and previous.get('selection_reason') != 'review_unavailable'):
+            return selected
+    from service_access.request_context import check_cancelled
+    check_cancelled(stop, 'asset semantic review')
     image = _asset_image(asset)
     try:
         initial = _review(spec, image, work / "review_0")
     except Exception as exc:
+        check_cancelled(stop, 'asset semantic review')
         selected = dict(asset)
         selected["quality"] = {"semantic_review": "unreviewed", "reason": f"{type(exc).__name__}: {exc}", "3d_validated": False}
         payload = {"selected": selected, "candidates": [{"asset_id": asset.get("asset_id"), "review": None}], "selection_reason": "review_unavailable"}
@@ -107,7 +105,7 @@ def review_generated_asset(tools, spec: dict[str, Any], asset: dict[str, Any], w
         return selected
     candidates = [{"asset": asset, "review": initial}]
     selected = asset
-    if not initial["acceptable"] and repair and (not spec.get("source_image") or spec.get("edit_reference")):
+    if severe_asset_defect(initial) and repair and (not spec.get("source_image") or spec.get("edit_reference")):
         if stop.is_set():
             raise RuntimeError("asset review canceled; original candidate retained")
         repair_prompt = initial["repair_prompt"].strip() or (
@@ -126,7 +124,7 @@ def review_generated_asset(tools, spec: dict[str, Any], asset: dict[str, Any], w
             except Exception as exc:
                 revised_review = {"acceptable": False, "identity_match": False, "state_match": False, "completeness": 0, "issues": [f"review unavailable: {type(exc).__name__}: {exc}"], "repair_prompt": ""}
             candidates.append({"asset": revised_asset, "review": revised_review})
-            if revised_review["acceptable"] and not initial["acceptable"]:
+            if revised_review["acceptable"]:
                 selected = revised_asset
                 initial = revised_review
         except ResourceWait:
@@ -143,3 +141,10 @@ def review_generated_asset(tools, spec: dict[str, Any], asset: dict[str, Any], w
     payload = {"selected": selected, "candidates": [{"asset_id": c["asset"].get("asset_id"), "review": c["review"]} for c in candidates], "selection_reason": "semantic_review"}
     write_json(selection_path, payload)
     return selected
+
+
+def severe_asset_defect(review):
+    """A candidate defect needs a concrete finding and a failed required feature."""
+    return (bool(review.get('issues')) and
+            (review.get('identity_match') is False or review.get('state_match') is False
+             or review.get('completeness', 5) <= 2))

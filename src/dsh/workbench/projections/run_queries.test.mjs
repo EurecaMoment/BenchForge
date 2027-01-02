@@ -6,7 +6,7 @@ import path from 'node:path';
 import {createRunReader, operationRunEntries, queryRunSnapshots, readRunSnapshot} from './run_queries.mjs';
 import {createProductionProgress} from './progress.mjs';
 
-/** 创建带伪造文件副本的工作区，查询器应只使用返回的数据库状态。 */
+/** Create a workspace with a copy of the spoofed file; the querier should use only the returned database state. */
 async function fixture(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-run-query-'));
   t.after(() => fs.rm(directory, {recursive: true, force: true}));
@@ -30,10 +30,10 @@ async function fixture(t) {
   return {root, run, rows, snapshot, scope: {session_id: 'session-a', session_ids: ['session-b']}};
 }
 
-test('operation references batch once and use database state despite changed projections', /** 验证批量查询去重并忽略被改动的工作区状态副本。 */ async t => {
+test('operation references batch once and use database state despite changed projections', /** Verify that batch queries deduplicate and ignore modified copies of workspace state. */ async t => {
   const f = await fixture(t), calls = [], limits = [];
   const config = {productionPython: 'python', productionConfig: '/service/config.json',
-    /** 保存真实调用参数，返回与文件副本不同的权威快照。 */
+    /** Save actual call parameters and return an authoritative snapshot distinct from the file copy. */
     _executePython: async (_python, args, options) => {calls.push(args); limits.push(options.maxBuffer);
       return {stdout: JSON.stringify({runs: [f.snapshot]})};}};
   const entries = await operationRunEntries(config, f.root, f.scope, f.rows);
@@ -50,7 +50,7 @@ test('operation references batch once and use database state despite changed pro
   assert.deepEqual(limits, [16 * 1024 * 1024, 20 * 1024 * 1024]);
 });
 
-test('database errors or foreign snapshots never fall back to workspace state', /** 验证数据库故障和越权回包不会触发文件状态兜底。 */ async t => {
+test('database errors or foreign snapshots never fall back to workspace state', /** Verify that database failures and unauthorized responses do not trigger file state fallbacks. */ async t => {
   const f = await fixture(t);
   const config = {productionPython: 'python', _executePython: async () => {throw new Error('database unavailable');}};
   const entries = await operationRunEntries(config, f.root, f.scope, f.rows);
@@ -62,11 +62,11 @@ test('database errors or foreign snapshots never fall back to workspace state', 
   await assert.rejects(readRunSnapshot(config, f.root, f.scope, f.run), error => error.status === 404);
 });
 
-test('progress uses the same authoritative plan and state as run details', /** 验证进度阶段、更新时间和会话身份来自权威快照。 */ async t => {
+test('progress uses the same authoritative plan and state as run details', /** Verify that progress stages, update timestamps, and session identities originate from the authoritative snapshot. */ async t => {
   const f = await fixture(t), modules = [];
   const config = {maxRuns: 60, productionPython: 'python', _sessionIds: ['session-b'],
     _preparation: {read: async () => new Map()},
-    /** 按查询模块提供操作索引或权威运行结果，不允许读取文件副本补状态。 */
+    /** Provide operation indices or authoritative run results via the query module; reading file copies to supplement status is not allowed. */
     _executePython: async (_python, args) => {
       const module = args[args.indexOf('-m') + 1]; modules.push(module);
       return {stdout: JSON.stringify(module === 'server.workspace_operations' ? {operations: f.rows} : {runs: [f.snapshot]})};
@@ -82,7 +82,7 @@ test('progress uses the same authoritative plan and state as run details', /** �
   assert.equal(value.operations[0].session_id, 'session-a');
 });
 
-test('run details and products consume one database snapshot', /** 验证详情与阶段产物使用同一次数据库读取而非各自打开状态副本。 */ async t => {
+test('run details and products consume one database snapshot', /** Ensure details and stage artifacts use the same database read instead of opening separate state copies. */ async t => {
   const f = await fixture(t);
   let productState;
   const config = {maxArtifacts: 20, productionPython: 'python',

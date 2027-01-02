@@ -6,37 +6,27 @@ import os
 import re
 from pathlib import Path
 import time
-from urllib.error import HTTPError
 import sys
 
 
 from server.database_scope import command_database
+from capabilities import legacy_input as historic
 from capabilities.benchmark_design.contracts import PIPELINE_SCHEMAS
 from service_access.scene_service import load_workbench_config
-from service_access.scene_service import service_read
 from service_access.scene_service import session_runs
 from service_access.scene_service import production_observation
-from capabilities.scene_library.observations import saved_scene_identity
+from capabilities.scene_library.observations import bounded_json as read_bounded_json, saved_scene_identity
 from storage.pipeline_queries import latest_production_execution
+from storage.file_versions import file_record as file_version
+from pipelines.benchmark.design.plan_review import equivalent_scene_design
+from pipelines.benchmark.progress.diagnostics import progress_diagnostic
 
 
-# 在指定字节上限内读取并解析进度 JSON，超出上限时报错。
-def bounded_json(path, limit=2 * 1024 * 1024):
-    with Path(path).open('rb') as handle:
-        data = handle.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError('Progress input is outside its bounded read limit')
-    return json.loads(data)
+def bounded_json(path, limit=16 * 1024 * 1024):
+    return read_bounded_json(path, limit)
 
 
-# 返回规范路径、文件大小和纳秒修改时间，标识进度输入版本。
-def file_version(path):
-    path = Path(path).resolve()
-    stat = path.stat()
-    return {'path': str(path), 'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
-
-
-# 将进度引用限制在指定工作区内，拒绝符号链接及越界路径。
+# Restrict progress references to the specified workspace, rejecting symlinks and out-of-bounds paths.
 def workspace_file(workspace, value):
     workspace = Path(workspace).resolve()
     path = Path(value)
@@ -49,7 +39,7 @@ def workspace_file(workspace, value):
     return path
 
 
-# 跨平台检查正整数进程号是否仍存活，在 Linux 排除僵尸和已终止进程。
+# Check cross-platform whether positive integer process IDs are still alive, excluding zombies and terminated processes on Linux.
 def process_alive(pid):
     if type(pid) is not int or pid < 1:
         return False
@@ -71,7 +61,7 @@ def process_alive(pid):
     return None
 
 
-# 依据计划目标及已登记来源读取生成计数，限制目录范围以避免扫描完整采集树。
+# Read generation counts based on plan targets and registered sources, limiting directory scope to avoid scanning the entire collection tree.
 def generation_progress(workspace, session, plan, reference, family=None):
     expected = plan.get('inputs', {}).get('target_items')
     if type(expected) is not int or expected < 1:
@@ -97,7 +87,8 @@ def generation_progress(workspace, session, plan, reference, family=None):
         except (OSError, ValueError, TypeError):
             continue
         if saved is not None:
-            if (saved.get('schema') != 'bench-office100-generation-progress-v1' or
+            if (saved.get('schema') not in {'bench-office100-generation-progress-v1',
+                                       'benchforge.generation-progress/v1'} or
                     saved.get('session_id') != session or saved.get('plan_path') != reference['path'] or
                     saved.get('plan_version') != reference['file_version'] or
                     saved.get('target_items') != expected or
@@ -145,7 +136,8 @@ def generation_progress(workspace, session, plan, reference, family=None):
                                          if type(row.get(field)) is int and row[field] >= 0}
                                    for name, row in rows.items() if isinstance(row, dict)}
             return {**result, 'state': state, 'reported_state': saved['state'], 'fresh': fresh,
-                    'process_alive': alive, 'source': 'generation_progress', 'association': 'current_applied_plan'}
+                    'process_alive': alive, 'source': 'generation_progress', 'association': 'current_applied_plan',
+                    'authority': 'diagnostic_only', 'formal_stage_progress': False}
         # The first real run predates heartbeats. Its final summary is evidence of
         # written/verified counts only, never evidence of a running process or S4 admission.
         try:
@@ -160,6 +152,7 @@ def generation_progress(workspace, session, plan, reference, family=None):
                     not 0 <= verified <= written <= expected):
                 continue
             return {'source': 'legacy_summary', 'association': 'current_plan_path_after_save',
+                    'authority': 'diagnostic_only', 'formal_stage_progress': False,
                     'session_id': session, 'plan_path': reference['path'],
                     'plan_version': reference['file_version'], 'target_items': expected,
                     'candidate_count': None, 'written_count': written, 'verified_count': verified,
@@ -171,7 +164,7 @@ def generation_progress(workspace, session, plan, reference, family=None):
     return None
 
 
-# 读取当前计划的有界登记与计数，生成集合和问题生成进度而不遍历大型采集。
+# Read bounded registrations and counts for the current plan, generating collection and question generation progress without traversing large collections.
 def current_production_progress(config, workspace, session):
     """Read bounded current-plan registrations and counters without scanning captures."""
     if not workspace or not re.fullmatch(r'session-[a-zA-Z0-9-]+', session):
@@ -180,6 +173,7 @@ def current_production_progress(config, workspace, session):
     try:
         root = Path(workspace).resolve(strict=True)
         from capabilities.scene_library.scene_library import native_identity
+        from capabilities.scene_library.inventory import english_title
         from capabilities.scene_library.scene_library import registration_metadata
         from pipelines.benchmark.design.plan_versions import current
         active = current(root, session)
@@ -195,9 +189,21 @@ def current_production_progress(config, workspace, session):
         design = plan.get('assessment', {}).get('scenes', {})
         targets = design.get('designs', [])
         total = design.get('target_scene_count')
-        if (type(total) is not int or total < 1 or not isinstance(targets, list) or len(targets) != total or
+        selected_ids = {}
+        selected = design.get('selected_scenes', [])
+        if isinstance(targets, list) and isinstance(selected, list):
+            targets = list(targets)
+            for item in selected:
+                task_id = item.get('task_id') or item.get('id')
+                revision = item.get('revision')
+                if not task_id or type(revision) is not int:
+                    return fallback
+                identity = f'{task_id}@{revision}'
+                selected_ids[(task_id, revision)] = identity
+                targets.append({'id': identity, 'name': item.get('name')})
+        if (type(total) is not int or total < 1 or not isinstance(targets, list) or
                 any(not isinstance(row, dict) or not isinstance(row.get('id'), str) for row in targets) or
-                len({row['id'] for row in targets}) != total):
+                len({row['id'] for row in targets}) != len(targets)):
             return fallback
         reference = {'path': str(path), 'ledger_version': active['version'], 'pending': False,
                      'file_version': version, 'previous_plan': active.get('previous')}
@@ -209,7 +215,8 @@ def current_production_progress(config, workspace, session):
         family = (catalog.get('production_status') or {}).get('scene_family')
         source_root = Path(config['artifacts']).resolve()
         accepted = {}
-        target_ids = {row['id'] for row in targets}
+        target_designs = {row['id']: row for row in targets}
+        target_ids = set(target_designs)
         for row in catalog.get('items', []):
             if (not isinstance(row, dict) or row.get('scene_design_id') not in target_ids or
                     row.get('origin_session') != session or row.get('applied_plan') != reference or
@@ -228,46 +235,62 @@ def current_production_progress(config, workspace, session):
                 continue
             accepted.setdefault(row['scene_design_id'], row)
         # The production runner records scene.acceptance before any optional library registration.
-        execution = latest_production_execution(root, session, plan=plan) if len(accepted) < total else None
+        execution = latest_production_execution(root, session, plan_key=plan.get('stage_review_key') or str(path))
         if execution:
+            certified = {row['id']: row for row in execution.get('scene_designs', []) or []
+                         if isinstance(row, dict) and row.get('id')}
             steps = execution['state'].get('steps', {})
             for step in plan.get('steps', []):
                 if step.get('uses') != 'scene.acceptance':
                     continue
                 result = steps.get(step['id'], {}).get('result', {})
                 for row in result.get('accepted_scenes', []):
-                    design_id = row.get('design_id')
+                    selected_id = selected_ids.get((row.get('task_id'), row.get('revision')))
+                    design_id = selected_id or row.get('design_id')
                     if (design_id in target_ids and row.get('task_id') and row.get('run_id')
-                            and type(row.get('revision')) is int and row['revision'] >= 0):
+                            and type(row.get('revision')) is int and row['revision'] >= 0
+                            and (selected_id or equivalent_scene_design(
+                                certified.get(design_id), target_designs[design_id]))):
                         accepted.setdefault(design_id, row)
         rows = []
+        counted = set()
         for target in targets:
             row = accepted.get(target['id'])
+            if row:
+                physical = row.get('physical_id') or (row.get('inventory') or {}).get('physical_id')
+                identity = physical or (row['task_id'], row['revision'])
+                if identity in counted:
+                    row = None
+                else:
+                    counted.add(identity)
             scene_id = row.get('logical_scene_id') if row else target.get('scene_id')
             if not scene_id:
                 match = re.search(r'([^/\\\s]+)\.scene_program\.json\b', str(target.get('program_path') or target.get('artifact') or ''))
                 scene_id = match[1] if match else None
-            name = re.sub(r'[（(]sf_[^）)]+[）)]', '', str((row or {}).get('name') or target.get('name') or '场景')).strip()
-            rows.append({'design_id': target['id'], 'scene_id': scene_id, 'name': name,
+            name = re.sub(rf'[{historic.open_paren}(]sf_[^{historic.close_paren})]+[{historic.close_paren})]', '', str((row or {}).get('name') or target.get('name') or 'Scene')).strip()
+            rows.append({'design_id': target['id'], 'scene_id': scene_id, 'name': english_title(name) or 'Scene',
                          'state': 'completed' if row else 'waiting',
                          **({'task_id': row['task_id'], 'run_id': row['run_id'], 'revision': row['revision'],
                              'captured_view_count': row.get('captured_view_count')} if row else {})})
-        generation = generation_progress(root, session, plan, reference, family)
         after = current(root, session)
         if (not after or after.get('pending') or after.get('plan') != active['plan'] or
                 after.get('version') != active['version'] or after.get('previous') != active.get('previous') or
                 file_version(path) != version):
             return fallback
-        return {'current_collection': {'status': 'current', 'session_id': session,
+        fallback = {'current_collection': {'status': 'current', 'session_id': session,
                     'plan_path': str(path), 'plan_version': version, 'ledger_version': active['version'],
-                    'target': total, 'accepted': len(accepted), 'complete': len(accepted) == total, 'rows': rows},
-                'generation': generation}
-    except Exception:
-        # An unverifiable registration is not a pass. Do not expose local paths or secrets in errors.
-        return fallback
+                    'target': total, 'accepted': len(counted), 'complete': len(counted) >= total, 'rows': rows},
+                'generation': None}
+        generation = generation_progress(root, session, plan, reference, family)
+        return {**fallback, 'generation': generation}
+    except Exception as error:
+        diagnosis = progress_diagnostic(error, stage='current_collection', session=session)
+        # Retain independently verified committed collection progress if only a
+        # later optional generation projection failed. Other failures stay unavailable.
+        return {**fallback, 'projection_diagnostic': diagnosis}
 
 
-# 合并本地登记与服务运行观测，限制运行数并在部分查询失败时保留可用进度。
+# Merge all explicitly registered and session-owned runs; retain successful observations on partial errors.
 def observe(config, session, run_ids, sessions=(), workspace=None):
     local = current_production_progress(config, workspace, session)
     registered = [row['run_id'] for row in local.get('current_collection', {}).get('rows', []) if row.get('run_id')]
@@ -275,14 +298,16 @@ def observe(config, session, run_ids, sessions=(), workspace=None):
     try:
         rows = session_runs(config, session, sessions)
     except Exception as error:
+        diagnosis = progress_diagnostic(error, stage='session_runs', session=session)
         if not (registered or run_ids):
-            return {**local, 'status': 'unavailable', 'error': type(error).__name__, 'runs': []}
+            status = 'partial' if local.get('current_collection', {}).get('status') == 'current' else 'unavailable'
+            return {**local, 'status': status, 'error': type(error).__name__, 'diagnostic': diagnosis, 'runs': []}
         rows = []
-        warning = type(error).__name__
-    ids = list(dict.fromkeys(registered + [row['id'] for row in rows] + run_ids))[:12]
+        warning = diagnosis
+    ids = list(dict.fromkeys(registered + [row['id'] for row in rows] + run_ids))
     workflows = {row['id']: row['workflow'] or 'scene' for row in rows}
 
-    # 读取单次运行的生产生命周期字段，过滤可能含私有答案的完整结果。
+    # Read production lifecycle fields for a single run, filtering out full results that may contain private answers.
     def read(run_id):
         try:
             value = production_observation(config, run_id)
@@ -293,13 +318,14 @@ def observe(config, session, run_ids, sessions=(), workspace=None):
                                **saved_scene_identity(config, row),
                                'workflow': row.get('workflow', workflows.get(run_id, 'scene'))} for row in value['tasks']]}
         except Exception as error:
-            return {'run_id': run_id, 'error': type(error).__name__, 'tasks': []}
+            diagnosis = progress_diagnostic(error, stage='run_observation', session=session, run_id=run_id)
+            return {'run_id': run_id, 'error': type(error).__name__, 'diagnostic': diagnosis, 'tasks': []}
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         runs = list(pool.map(read, ids))
-    return {**local, **({'error': warning} if warning else {}),
-            'status': 'partial' if warning or any('error' in row for row in runs) else 'connected',
-            'scope': 'session_request_keys_and_persisted_pipeline_refs', 'limit': 12, 'runs': runs}
+    return {**local, **({'error': warning['error_type'], 'diagnostic': warning} if warning else {}),
+            'status': 'partial' if warning or local.get('projection_diagnostic') or any('error' in row for row in runs) else 'connected',
+            'scope': 'session_request_keys_and_persisted_pipeline_refs', 'total': len(ids), 'runs': runs}
 
 
 if __name__ == '__main__':
@@ -316,5 +342,6 @@ if __name__ == '__main__':
             result = observe(config, args.session, json.loads(args.run_ids), json.loads(args.sessions), args.workspace)
     except Exception as error:
         # Never serialize connection strings, tokens, or exception text from database drivers.
-        result = {'status': 'unavailable', 'error': type(error).__name__, 'runs': []}
+        result = {'status': 'unavailable', 'error': type(error).__name__, 'runs': [],
+                  'diagnostic': progress_diagnostic(error, stage='observer_command', session=args.session)}
     print(json.dumps(result, ensure_ascii=False))

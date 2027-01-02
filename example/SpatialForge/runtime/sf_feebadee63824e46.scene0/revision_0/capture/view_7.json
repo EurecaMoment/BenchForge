@@ -10,7 +10,7 @@
   "objects": [
     {
       "object_id": "floor_b",
-      "label": "房间地面",
+      "label": "Room floor",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -30,7 +30,7 @@
     },
     {
       "object_id": "rug_b",
-      "label": "地毯",
+      "label": "Carpet",
       "bbox_2d": {
         "xyxy": [
           255,
@@ -50,7 +50,7 @@
     },
     {
       "object_id": "sofa_b",
-      "label": "双人沙发",
+      "label": "Two-seater sofa",
       "bbox_2d": {
         "xyxy": [
           134,
@@ -70,7 +70,7 @@
     },
     {
       "object_id": "armchair_b1",
-      "label": "西侧扶手椅",
+      "label": "West Armchair",
       "bbox_2d": {
         "xyxy": [
           0,
@@ -90,7 +90,7 @@
     },
     {
       "object_id": "armchair_b2",
-      "label": "东侧扶手椅",
+      "label": "East Armchair",
       "bbox_2d": {
         "xyxy": [
           766,
@@ -110,7 +110,7 @@
     },
     {
       "object_id": "coffee_table_b",
-      "label": "茶几",
+      "label": "coffee table",
       "bbox_2d": {
         "xyxy": [
           399,
@@ -130,7 +130,7 @@
     },
     {
       "object_id": "mug_b1",
-      "label": "马克杯1",
+      "label": "Mug 1",
       "bbox_2d": {
         "xyxy": [
           419,
@@ -150,7 +150,7 @@
     },
     {
       "object_id": "mug_b2",
-      "label": "马克杯2",
+      "label": "Mug 2",
       "bbox_2d": {
         "xyxy": [
           498,
@@ -170,7 +170,7 @@
     },
     {
       "object_id": "book_b1",
-      "label": "茶几书",
+      "label": "coffee table book",
       "bbox_2d": {
         "xyxy": [
           509,
@@ -190,7 +190,7 @@
     },
     {
       "object_id": "bin_b",
-      "label": "收纳箱",
+      "label": "storage box",
       "bbox_2d": {
         "xyxy": [
           55,

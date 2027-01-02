@@ -8,7 +8,7 @@ from capabilities.scene_authoring.validation.acceptance import VISUAL_CHECKS, ca
 
 
 class FacingReviewTests(unittest.TestCase):
-    # 固定家具位置和尺寸，仅改变朝向观察；同时验证普通邻接关系仍接受原回执格式。
+    # Fix furniture position and size, changing only orientation for observation; simultaneously verify that standard adjacency relationships still accept the original receipt format.
     def test_single_direction_facing_in_production_acceptance(self):
         relation = {'source': 'sofa', 'target': 'tv', 'type': 'facing'}
         program = {'objects': [{'id': oid, 'kind': 'native', 'support': 'ground'}
@@ -33,7 +33,8 @@ class FacingReviewTests(unittest.TestCase):
              patch('capabilities.scene_authoring.validation.acceptance.admit_program', return_value=admission):
             capture = Path(temporary) / 'capture'
             capture.mkdir()
-            (capture / 'view_0.png').write_bytes(b'fixture')
+            from PIL import Image
+            Image.linear_gradient('L').convert('RGB').save(capture / 'view_0.png')
             for kind, fields, visible, passes in [
                     ('facing', {}, True, False),
                     ('facing', {**cue, 'front_to_target': 'away'}, True, False),

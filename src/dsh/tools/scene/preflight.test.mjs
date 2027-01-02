@@ -9,7 +9,7 @@ import {HarnessError} from '@deepseek-ai/dsh-llm';
 import {apply} from './tools.mjs';
 import {reviewDenial} from '../../production/review_policy.mjs';
 
-/** 建立本地测试服务和工具注册上下文，记录预检请求并允许控制响应状态及诊断。 */
+/** Establish local test services and tool registration contexts, recording pre-check requests and allowing control over response status and diagnostics. */
 async function fixture(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'benchforge-preflight-'));
   const requests = [], tools = new Map();
@@ -36,14 +36,32 @@ async function fixture(t) {
     execution_mode:'production', artifacts:directory,
   }));
   const context = {
-    tools:{/** 按名称收集插件注册的工具，供测试直接执行。 */ register:tool => tools.set(tool.name, tool)}, /** 提供测试事件订阅接口，当前用例不需要真实事件总线。 */ on(){},
+    tools:{/** Collect tools registered by plugins by name for direct execution in tests. */ register:tool => tools.set(tool.name, tool)}, /** Provide a test event subscription interface; the current use case does not require a real event bus. */ on(){},
     llm:{}, attachments:{}, benchforgeCapture:{continuation:{}},
-    /** 从测试上下文返回工具插件依赖的服务。 */
+    /** Return services from tool plugin dependencies from the test context. */
     get(name){return this[name];},
   };
   await apply(context, {serviceConfig:config});
   return {requests, state, tools, tool:tools.get('benchforge_scene_preflight'),evidence:tools.get('benchforge_scene_evidence')};
 }
+
+test('registered layout sends task targets and Qwen routing context to the service', async t => {
+  const {requests, state, tools} = await fixture(t);
+  const layout = tools.get('benchforge_layout');
+  const args = {name:'Connected rooms', description:'Keep the doorway and path visible.',
+    plan_path:'/workspace/operations/s1/plan.json', scene_design_id:'connected_rooms',
+    layout:{mode:'generate', prompt:'Two rooms through one doorway',
+      capability_targets:['Doorway connectivity and path visibility']}};
+  const agent = {session:{id:'layout-session',
+    requestHeader:() => ({config:{provider:'qwen-route', model:'qwen-fixture'}})}};
+  state.reply = {run_id:'sf_layout', state:'accepted', workflow:'layout'};
+  const reply = await layout.execute(args, {signal:new AbortController().signal, agent, callId:'test-call'});
+  assert.equal(reply.run_id, 'sf_layout');
+  assert.deepEqual(requests, [{route:'/layout', body:{...args,
+    request_key:'dsh:layout-session:test-call',
+    context:{review_provider:'qwen-route', review_model:'qwen-fixture'},
+  }}]);
+});
 
 test('registered evidence pages preserve task metadata and strip presentation parameters from HTTP',async t=>{
   const {requests,state,evidence}=await fixture(t);
@@ -58,7 +76,7 @@ test('registered evidence pages preserve task metadata and strip presentation pa
   assert.deepEqual(requests[0].body,{task_id:'sf_one',file:'scene_review.json'});
 });
 
-/** 生成包含大量阻塞问题的场景诊断，验证完整问题列表及预览裁剪行为。 */
+/** Generate scenario diagnostics with numerous blocking issues, verifying the complete issue list and preview trimming behavior. */
 function report() {
   const issues = Array.from({length:80}, (_, index) => ({
     id:'issue_' + index, code:'missing_support', path:'/objects/' + index + '/support',
@@ -72,7 +90,7 @@ function report() {
     geometry_preview:{objects:[]}, checked:[]};
 }
 
-test('preflight preserves every diagnostic and forwards mode through the registered tool', /** 验证BenchForge 工具与宿主集成在该用例中的具体边界，完成准备、调用和结果断言。用例：preflight preserves every diagnostic and forwards mode through the registered tool。 */ async t => {
+test('preflight preserves every diagnostic and forwards mode through the registered tool', async t => {
   const {requests, state, tool} = await fixture(t);
   state.reply = report();
   assert.equal(tool.isConcurrencySafe({scene_program_path:'/workspace/scene.json'}), true);
@@ -96,7 +114,25 @@ test('preflight preserves every diagnostic and forwards mode through the registe
     body:{scene_program_path:'/workspace/scene.json', execution_mode:'production'}}]);
 });
 
-test('HTTP rejection retains the full report instead of only the bounded detail', /** 验证BenchForge 工具与宿主集成在该用例中的具体边界，完成准备、调用和结果断言。用例：HTTP rejection retains the full report instead of only the bounded detail。 */ async t => {
+test('preflight keeps its result when a display pointer is absent', async t => {
+  const {requests, state, tool} = await fixture(t);
+  state.reply = report();
+  const args = {scene_program_path:'/workspace/scene.json', json_pointer:'/warnings', detail:true};
+  const value = await tool.execute(args, {signal:new AbortController().signal});
+  const render = options => JSON.parse(tool.output.render(options, value)[0].text);
+  const missing = render(args);
+  assert.equal(missing.report_path, state.reply.report_path);
+  assert.equal(missing.passed, false);
+  assert.equal(missing.blocking_total, state.reply.issues.length);
+  assert.equal(missing.selection_error.json_pointer, '/warnings');
+  assert.match(missing.selection_error.detail, /Available fields/);
+  assert.deepEqual(render({...args, json_pointer:'/'}), render({...args, json_pointer:''}));
+  assert.deepEqual(render({...args, json_pointer:'/geometry_preview'}).data, state.reply.geometry_preview);
+  assert.deepEqual(requests, [{route:'/scene-preflight',
+    body:{scene_program_path:'/workspace/scene.json', execution_mode:'production'}}]);
+});
+
+test('HTTP rejection retains the full report instead of only the bounded detail', async t => {
   const {state, tool} = await fixture(t);
   state.status = 400;
   state.reply = {code:'scene_preflight_failed', detail:'summary', preflight:report()};
@@ -132,7 +168,7 @@ test('capture and retry rejection expose the same structured history to DSH', as
   assert.deepEqual(requests.map(row=>row.route), ['/capture','/retry']);
 });
 
-test('capture and retry forward the active parent model chosen by DSH', async t => {
+test('layout, capture and retry forward the active parent model chosen by DSH', async t => {
   const {state, tools, requests} = await fixture(t);
   state.status = 400;
   state.reply = {error:'fixture rejection'};
@@ -146,18 +182,19 @@ test('capture and retry forward the active parent model chosen by DSH', async t 
     options:{provider:'child-provider',model:'child-model'},
   };
   for (const [name,args] of [
+    ['benchforge_layout',{name:'room',description:'A table with a mug'}],
     ['benchforge_capture',{scene_program_path:'/workspace/scene.json'}],
     ['benchforge_retry',{task_id:'sf_room.scene0'}],
   ]) {
     await assert.rejects(tools.get(name).execute(args, {callId:'fixture-call',agent,
       signal:new AbortController().signal}), /fixture rejection/);
   }
-  assert.deepEqual(requests.map(row => row.body.context), Array(2).fill({
+  assert.deepEqual(requests.map(row => row.body.context), Array(3).fill({
     review_provider:'sol-route',review_model:'sol',review_effort:'max',
   }));
 });
 
-test('cancellation reaches the request without starting a capture', /** 验证BenchForge 工具与宿主集成在该用例中的具体边界，完成准备、调用和结果断言。用例：cancellation reaches the request without starting a capture。 */ async t => {
+test('cancellation reaches the request without starting a capture', async t => {
   const {requests, tool} = await fixture(t);
   const controller = new AbortController();
   controller.abort();
@@ -166,8 +203,69 @@ test('cancellation reaches the request without starting a capture', /** 验证Be
   assert.deepEqual(requests, []);
 });
 
-test('pending user review permits static preflight while still blocking capture', /** 验证BenchForge 工具与宿主集成在该用例中的具体边界，完成准备、调用和结果断言。用例：pending user review permits static preflight while still blocking capture。 */ () => {
+test('pending user review permits static preflight while still blocking capture', () => {
   const waiting = {state:'waiting_user', stage:'S1'};
   assert.equal(reviewDenial({name:'benchforge_scene_preflight'}, waiting, '/workspace'), undefined);
   assert.ok(reviewDenial({name:'benchforge_capture'}, waiting, '/workspace'));
+});
+
+test('first-build review keeps both SAM3 receipts and the authored IDs through the service call', async t => {
+  const {requests, state, tools} = await fixture(t);
+  const review = tools.get('benchforge_first_build_review');
+  const args = {
+    design_task_id:'sf_design.scene1', first_build_manifest_path:'/workspace/first_build/manifest.json',
+    reference_sam_task_id:'sf_reference.scene1', render_sam_task_id:'sf_render.scene1',
+    defects:[{object_id:'gauge', reason:'The first render lacks the visible dial recess.'}],
+  };
+  state.reply = {review_id:'review-fixture', approved_refinements:{}};
+  assert.deepEqual(await review.execute(args, {signal:new AbortController().signal}), state.reply);
+  assert.deepEqual(requests, [{route:'/scene/first-build-review',body:args}]);
+});
+
+
+test('task-code submissions keep host retry identity and artifact cursors across calls', async t => {
+  const {requests, state, tools} = await fixture(t);
+  const tool = tools.get('benchforge_task_code');
+  const exec = {signal:new AbortController().signal, agent:{session:{id:'task-session'}}, callId:'same-call'};
+  state.reply = {job_id:'task-code-' + 'a'.repeat(32), state:'running'};
+  await tool.execute({action:'submit', code:'print(1)'}, exec);
+  assert.deepEqual(requests.at(-1).body, {
+    action:'submit', code:'print(1)', request_key:'dsh:task-session:same-call',
+  });
+  const {runWithAccessScope} = await import('../../access/context.mjs');
+  const args = {action:'artifacts', call_id:'code_' + 'b'.repeat(12), cursor:'page-two', limit:25};
+  state.reply = {call_id:args.call_id, workspace_path:'/workspace/tasks/scene-preview/work', artifacts:[],
+                 next_cursor:null, has_more:false};
+  await runWithAccessScope({scene_assignment:{design_id:'room'}}, () => tool.execute(args, exec));
+  assert.deepEqual(requests.at(-1).body, args);
+});
+
+test('candidate screening crosses the tool boundary without execution arguments', async t => {
+  const {requests, state, tools} = await fixture(t);
+  const tool = tools.get('benchforge_task_code');
+  const {runWithAccessScope} = await import('../../access/context.mjs');
+  const args = {action:'screen', evidence:'/workspace/candidates.jsonl', plan:'/workspace/plan-copy.json', offset:200, limit:100};
+  state.reply = {schema:'benchforge.candidate-screen/v1', state:'screened', keep_records:[201]};
+  const exec = {signal:new AbortController().signal, agent:{session:{id:'candidate-session'}}, callId:'screen'};
+  const result = await runWithAccessScope({scene_assignment:{design_id:'room'}}, () => tool.execute(args, exec));
+  assert.deepEqual(requests.at(-1), {route:'/task-code',body:args});
+  assert.equal(result.state, 'screened');
+});
+
+test('read operations ignore a transport key and reject incompatible requests locally', async t => {
+  const {requests, state, tools} = await fixture(t);
+  const task = tools.get('benchforge_task_code');
+  const exec = {signal:new AbortController().signal, agent:{session:{id:'scene-reader'}}, callId:'projection'};
+  const args = {action:'project', task_id:'sf_x.scene0', revision:0, views:[3], object_ids:['box-1']};
+  const calls = requests.length;
+  await assert.rejects(async () => task.execute({...args, object_ids:['*']}, exec), /view_3.json/);
+  await assert.rejects(async () => task.execute({...args, views:[]}, exec), /view_indices/);
+  await assert.rejects(async () => task.execute({action:'screen', evidence:'a', code:'x'}, exec), /Remove code/);
+  assert.equal(requests.length, calls);
+  state.reply = {views:[]};
+  await task.execute({...args,request_key:'read-only'},exec);
+  assert.deepEqual(requests.at(-1).body, args);
+  const screen = {action:'screen', evidence:'candidates.jsonl'};
+  await task.execute({...screen, request_key:'screen-key'},exec);
+  assert.deepEqual(requests.at(-1).body,screen);
 });

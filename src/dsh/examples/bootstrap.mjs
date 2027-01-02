@@ -1,21 +1,22 @@
+import {SESSION_ID} from '../production/identities.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
-import {prepareConversation, relocate} from './archive.mjs';
+import {decodeArchive, prepareConversation, relocate} from './archive.mjs';
 
-const relativePath = z.string().min(1).refine(/** 校验清单路径为不含盘符、反斜杠或上级跳转的 POSIX 相对路径。 */ value => !value.includes('\\') &&
+const relativePath = z.string().min(1).refine(/** Validate that manifest paths are POSIX relative paths without drive letters, backslashes, or parent directory traversals. */ value => !value.includes('\\') &&
   !path.posix.isAbsolute(value) && !value.split('/').some(part => part === '..' || part === '.') && !value.includes(':'));
 const Manifest = z.object({schema: z.literal('benchforge.example-bootstrap/v1'), id: z.literal('spatialforge-v1'),
-  sessionId: z.string().regex(/^session-[a-zA-Z0-9-]+$/), title: z.string().min(1),
+  sessionId: z.string().regex(SESSION_ID), title: z.string().min(1),
   conversation: relativePath, pathRoots: z.array(z.string().min(1)),
   artifacts: z.array(z.object({path: relativePath, title: z.string().min(1)})).min(1)});
-/** 检查示例路径是否存在，仅将文件不存在转换为否。 */
+/** Check if example paths exist; convert only file-not-found cases to false. */
 const exists = async file => {try {await fs.access(file); return true;} catch (error) {if (error.code === 'ENOENT') return false; throw error;}};
-/** 按相对路径判断候选是否仍在示例根目录之内。 */
+/** Determine if candidate remains within example root directory based on relative path. */
 const inside = (root, file) => {const relative = path.relative(root, file); return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);};
 
-/** 核对示例文件的真实路径和普通文件类型，拒绝目录越界。 */
+/** Validate the real path and regular file type of example files, rejecting directory traversal. */
 async function verifyFile(root, relative) {
   // Compare canonical paths on both sides (Windows temp paths may use aliases).
   const canonicalRoot = await fs.realpath(root);
@@ -24,7 +25,7 @@ async function verifyFile(root, relative) {
   return file;
 }
 
-/** 递归重定位文本类示例资源中的路径，拒绝资源树内的符号链接。 */
+/** Recursively relocate paths in text-based example resources, rejecting symbolic links within the resource tree. */
 async function relocateAssets(directory, roots, destination) {
   for (const entry of await fs.readdir(directory, {withFileTypes: true})) {
     const file = path.join(directory, entry.name);
@@ -37,7 +38,7 @@ async function relocateAssets(directory, roots, destination) {
   }
 }
 
-/** 在临时目录准备示例资源后安装到工作区；已有目录必须具有匹配的示例回执。 */
+/** Prepare example resources in a temporary directory before installing them into the workspace; existing directories must have matching example receipts. */
 async function installAssets(source, workspace, roots, id) {
   const receipt = path.join(workspace, '.benchforge-example.json');
   if (await exists(workspace)) {
@@ -51,7 +52,7 @@ async function installAssets(source, workspace, roots, id) {
   try {
     const target = path.join(stage, 'example', 'SpatialForge');
     await fs.cp(source, target, {recursive: true,
-      /** 在递归复制前拒绝符号链接，防止示例资源引用外部文件。 */
+      /** Reject symbolic links before recursive copying to prevent example resources from referencing external files. */
       filter: async file => {if ((await fs.lstat(file)).isSymbolicLink()) throw new Error('Example assets must not contain symlinks'); return true;}});
     await relocateAssets(target, roots, path.join(workspace, 'example', 'SpatialForge'));
     await fs.writeFile(path.join(stage, '.benchforge-example.json'), JSON.stringify({id}));
@@ -62,7 +63,7 @@ async function installAssets(source, workspace, roots, id) {
   }
 }
 
-/** 为导入会话写入经过身份核验的工作台清单和请求绑定。 */
+/** Write identity-verified workbench manifests and request bindings for imported sessions. */
 async function publishWorkbench(source, workspace, sessionId, roots) {
   const asset = path.join(workspace, 'example', 'SpatialForge');
   const manifest = JSON.parse(await fs.readFile(path.join(source, 'bootstrap.json'), 'utf8'));
@@ -79,8 +80,8 @@ async function publishWorkbench(source, workspace, sessionId, roots) {
 }
 
 /** One-time import through DSH services; a durable receipt also preserves user archival/deletion. */
-/** 幂等导入预置示例的资源、会话与工作台投影，使用持久化步骤记录支持启动恢复。 */
-export async function bootstrapExample({sourceDirectory, home, persistence, registry, table, publishSummary, now = Date.now}) {
+/** Idempotently import resources, sessions, and workbench projections for preset examples, using persisted step records to support startup recovery. */
+export async function bootstrapExample({sourceDirectory, home, persistence, registry, table, publishSummary, bindImportedProject, now = Date.now}) {
   const key = 'spatialforge-v1';
   let record = table.get(key);
   if (record?.state === 'complete') {
@@ -98,6 +99,21 @@ export async function bootstrapExample({sourceDirectory, home, persistence, regi
       finally {await reader.close();}
       await table.put(key, {...record, summaryVersion: 1});
     }
+    if (bindImportedProject && await persistence.stat(record.sessionId)) {
+      const manifest = Manifest.parse(JSON.parse(await fs.readFile(path.join(sourceDirectory, 'bootstrap.json'), 'utf8')));
+      const receipt = JSON.parse(await fs.readFile(path.join(record.workspace, '.benchforge-example.json'), 'utf8'));
+      if (manifest.sessionId !== record.sessionId || receipt.id !== key)
+        throw new Error('Example import receipt identity changed');
+      const reader = await persistence.open(record.sessionId, 'read');
+      try {
+        if (reader.header.id !== record.sessionId || await fs.realpath(reader.header.cwd) !== await fs.realpath(record.workspace))
+          throw new Error('Example session workspace differs from its import receipt');
+        const archive = await verifyFile(await fs.realpath(sourceDirectory), manifest.conversation);
+        const source = decodeArchive(await fs.readFile(archive));
+        if (source.header.id !== reader.header.id) throw new Error('Example archive identity changed');
+        await bindImportedProject(reader.header, source.events.length);
+      } finally {await reader.close();}
+    }
     return {status: 'existing', sessionId: record.sessionId};
   }
   const source = await fs.realpath(sourceDirectory);
@@ -109,7 +125,7 @@ export async function bootstrapExample({sourceDirectory, home, persistence, regi
   for (const file of manifest.artifacts) await verifyFile(source, file.path);
   const time = record?.importedAt || now();
   const assetRoot = path.join(workspace, 'example', 'SpatialForge');
-  const {header, events, roots} = await prepareConversation(archive, manifest, workspace, assetRoot, time);
+  const {header, events, roots, archiveEventCount} = await prepareConversation(archive, manifest, workspace, assetRoot, time);
   await installAssets(source, workspace, roots, key);
   await publishWorkbench(source, workspace, header.id, roots);
   for (const file of manifest.artifacts) await verifyFile(assetRoot, file.path);
@@ -125,8 +141,9 @@ export async function bootstrapExample({sourceDirectory, home, persistence, regi
     await handle.flush();
   } finally {await handle.close();}
   await publishSummary(header, events);
-  const registered = await registry.create(workspace, 'BenchForge 示例');
+  const registered = await registry.create(workspace, 'BenchForge example');
   await registered.attachSession(header.id);
+  if (bindImportedProject) await bindImportedProject(header, archiveEventCount);
   await registry.pinSession(header.id);
   await table.put(key, {...record, state: 'complete', summaryVersion: 1, workbenchVersion:1});
   return {status: 'imported', sessionId: header.id, events: events.length, workspace};

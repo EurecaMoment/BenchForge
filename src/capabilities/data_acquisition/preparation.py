@@ -6,7 +6,6 @@ import json
 import shutil
 import urllib.request
 from urllib.parse import urlsplit
-from collections import Counter
 from pathlib import Path
 from capabilities.data_acquisition.source_files import (
     open_source, read_source as read, source_path, source_rows as rows, text_source,
@@ -17,7 +16,7 @@ from storage.artifacts import unique
 from storage.artifacts import run
 
 
-# 按点分隔路径读取嵌套字典，路径缺失时返回默认值。
+# Read nested dictionaries via dot-separated paths, returning default values when paths are missing.
 def field(row,path,default=None):
     value=row
     for key in path.split('.'):
@@ -26,7 +25,7 @@ def field(row,path,default=None):
     return value
 
 
-# 将图片目录、JSON或JSONL按字段映射规范化为统一输入记录。
+# Normalize image directories, JSON, or JSONL into unified input records via field mapping.
 def normalize(args,directory,config):
     source=source_path(args['input'])
     kind=args.get('format','jsonl' if source.suffix=='.jsonl' else source.suffix.lstrip('.'))
@@ -48,7 +47,12 @@ def normalize(args,directory,config):
         except ImportError:raise ValueError('Install benchforge[datasets] for Parquet / ERQA export support')
         with open_source(source) as stream:data=pq.read_table(stream).to_pylist()
     else:raise ValueError('Supported formats: jsonl, json, csv, parquet, images')
-    if args.get('limit'):data=data[:args['limit']]
+    limit = args.get('limit')
+    if limit is not None:
+        if type(limit) is not int or limit < 0:
+            raise ValueError('limit must be a nonnegative integer')
+        if limit:
+            data = data[:limit]  # Preserve zero as the existing unlimited option.
     provenance=args.get('provenance','official' if kind!='images' else 'unlabeled')
     if provenance not in ('official','human','simulation','program','unlabeled','prediction'):raise ValueError('Unknown source kind')
     root=source if source.is_dir() else source.parent
@@ -56,7 +60,11 @@ def normalize(args,directory,config):
     media_dir=directory/'media';media_dir.mkdir()
     normalized=[];rejected=[]
     for index,raw in enumerate(data):
-        iid=str(field(raw,mapping.get('id','id'),field(raw,'question_id',f'item_{index:06d}')))
+        raw_id = field(raw, mapping.get('id', 'id'), field(raw, 'question_id', f'item_{index:06d}'))
+        if raw_id is None or not str(raw_id).strip():
+            rejected.append({'id': raw_id, 'error': 'Missing source record ID'})
+            continue
+        iid = str(raw_id)
         values=field(raw,mapping.get('media','media'),field(raw,'images',field(raw,'image',[])))
         if not isinstance(values,list):values=[values] if values else []
         paths=[]
@@ -79,8 +87,7 @@ def normalize(args,directory,config):
             record={**serial,'id':iid,'record_id':iid,'sample_id':iid,'media':paths,
                 'image_path':paths[0] if paths else None,'source_fields':serial,
                 'provenance':{'kind':provenance,'path':str(original),'source_id':args.get('source_id',source.stem)},
-                'source_type':provenance,'source_name':args.get('source_id',source.stem),
-                'split':field(raw,mapping.get('split','split'),args.get('split','test'))}
+                'source_type':provenance,'source_name':args.get('source_id',source.stem)}
             for name in ('objects','question','answer','capability_tags','depth_semantics'):
                 value=field(raw,mapping.get(name,name))
                 if value is not None:record[name]=value
@@ -99,7 +106,7 @@ def normalize(args,directory,config):
     return {'input':str(directory/'normalized.jsonl'),'inventory':inventory,'rejected':str(directory/'rejected.jsonl')}
 
 
-# 验证下载地址及单文件名，保存来源回执并规范化下载或本地输入。
+# Validate download URL and single filename, save source receipt, and normalize download or local input.
 def acquire(args,directory,config):
     if args.get('url'):
         if urlsplit(args['url']).scheme not in ('http','https'):
@@ -117,7 +124,7 @@ def acquire(args,directory,config):
     return normalize(args,directory,config)
 
 
-# 校验样本标识和媒体可读性，分离有效与拒绝记录并保存清理报告。
+# Validate sample identifiers and media readability, separate valid from rejected records, and save a cleanup report.
 def clean(args,directory,config):
     source=source_path(args['input']);data=rows(source)
     backend=args.get('backend','native')

@@ -6,7 +6,7 @@ import unittest
 
 
 class SourceBoundaryTests(unittest.TestCase):
-    # 验证自有模块遵守层次导入边界，且模块依赖图不存在循环。
+    # Verify own modules adhere to hierarchical import boundaries and the module dependency graph has no cycles.
     def test_modules_follow_layering_without_import_cycles(self):
         root = Path(__file__).resolve().parents[1] / "src"
         modules = {}
@@ -16,7 +16,17 @@ class SourceBoundaryTests(unittest.TestCase):
                 modules[name.removesuffix(".__init__")] = file
         graph = {name: set() for name in modules}
         for name, file in modules.items():
-            for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            nodes = list(ast.walk(ast.parse(file.read_text(encoding="utf-8"))))
+            importlib_names = {'importlib'}
+            import_functions = {'__import__'}
+            for node in nodes:
+                if isinstance(node, ast.Import):
+                    importlib_names.update(alias.asname or alias.name for alias in node.names
+                                           if alias.name == 'importlib')
+                elif isinstance(node, ast.ImportFrom) and node.module == 'importlib' and not node.level:
+                    import_functions.update(alias.asname or alias.name for alias in node.names
+                                            if alias.name == 'import_module')
+            for node in nodes:
                 if isinstance(node, ast.Import):
                     targets = [alias.name for alias in node.names]
                 elif isinstance(node, ast.ImportFrom):
@@ -29,6 +39,17 @@ class SourceBoundaryTests(unittest.TestCase):
                             parent[: len(parent) - node.level + 1] + ([base] if base else [])
                         )
                     targets = [base, *(base + "." + alias.name for alias in node.names)]
+                elif (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant)
+                      and isinstance(node.args[0].value, str)
+                      and (isinstance(node.func, ast.Name) and node.func.id in import_functions
+                           or isinstance(node.func, ast.Attribute) and node.func.attr == 'import_module'
+                           and isinstance(node.func.value, ast.Name) and node.func.value.id in importlib_names)):
+                    target = node.args[0].value
+                    if target.startswith('.'):
+                        from importlib.util import resolve_name
+                        package = name if file.name == '__init__.py' else name.rpartition('.')[0]
+                        target = resolve_name(target, package)
+                    targets = [target]
                 else:
                     continue
                 graph[name].update(
@@ -62,7 +83,7 @@ class SourceBoundaryTests(unittest.TestCase):
                     )
         visited, active = set(), []
 
-        # 深度遍历导入图并跟踪活动路径，发现循环时报告完整依赖链。
+        # Deeply traverse the import graph tracking active paths, reporting the full dependency chain upon cycle detection.
         def visit(name):
             self.assertNotIn(name, active, "Import cycle: " + " -> ".join([*active, name]))
             if name in visited:

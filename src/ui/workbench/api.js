@@ -1,6 +1,7 @@
-/** 创建原生工作台请求适配器，优先调用有类型的远程接口并统一读取、写入与错误处理。 */
+import {sameSnapshot} from './record-snapshot.js';
+/** Create native workbench request adapters, prioritizing typed remote interfaces and unifying read, write, and error handling. */
 export function createWorkbenchRequest(remote) {
-  return /** 按视图选用有类型的原生远程读取接口；写入统一使用工作台写方法并传播取消。 */ async (params, {body, signal} = {}) => {
+  return /** Select typed native remote read interfaces per view; use unified workbench write methods for writes and propagate cancellations. */ async (params, {body, signal} = {}) => {
     const query = Object.fromEntries(new URLSearchParams(params));
     const methods = {stage_review: 'stageReview', progress: 'progress', stage_artifacts: 'sceneArtifacts'};
     const method = methods[query.view];
@@ -12,63 +13,113 @@ export function createWorkbenchRequest(remote) {
       signal?.throwIfAborted();
       throw new Error(result.error.message);
     }
+    if (query.view === 'scene_library' && Array.isArray(result.value.items)) {
+      const items = result.value.items.map((row) => {
+        const reference = row.diffusion_reference;
+        if (!reference) return row;
+        const media = new URLSearchParams({view: 'stage_media', library: '1', scene: row.run_id,
+          session_id: query.session_id, task: row.task_id, revision: String(row.revision), file: reference.file});
+        if (query.workspace_path) media.set('workspace_path', query.workspace_path);
+        return {...row, diffusion_reference: {...reference, url: 'api/benchforge/workbench?' + media}};
+      });
+      return {...result.value, items};
+    }
     return result.value;
   };
 }
 
-/** 创建工作台查询与可见性钩子，统一轮询、取消、页面恢复和结果状态管理。 */
+/** Create workbench queries and visibility hooks, unifying polling, cancellation, page recovery, and result state management. */
 export function createApiHooks({React}) {
-  /** 按查询键管理请求数据和刷新状态；活动面板可轮询，离开或卸载时取消未完成请求。 */
+  /** Manage request data and refresh state by query key; update views only when data or error states change. */
   function useRecord(requestWorkbench, params, revision, interval = 0, active = true) {
     const key = params ? new URLSearchParams(params).toString() : '';
     const [record, setRecord] = React.useState({key: '', value: null, error: null, loading: false});
-    React.useEffect(/** 管理当前查询的请求、轮询与页面可见监听，清理时取消请求并阻止旧响应写回。 */ () => {
+    const shouldPoll = typeof active === 'function' ? Boolean(active(record)) : Boolean(active);
+    const shouldPollRef = React.useRef(shouldPoll);
+    shouldPollRef.current = shouldPoll;
+    const timerRef = React.useRef(null);
+    const loadRef = React.useRef(null);
+
+    React.useEffect(/** Manage single reads and periodic refreshes; cancel old requests on unmount or query changes. */ () => {
       if (!key) return;
-      let stopped = false, timer, controller, inFlight = false;
-      /** 执行有超时且防重入的读取，只把仍属于当前查询的响应写入组件状态。 */
+      let stopped = false, controller, inFlight = false;
+      const clearTimer = () => {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      };
+      const schedule = () => {
+        clearTimer();
+        if (!stopped && interval && shouldPollRef.current && document.visibilityState !== 'hidden')
+          timerRef.current = setTimeout(() => loadRef.current?.(), interval);
+      };
       const load = async () => {
         if (stopped || inFlight) return;
         inFlight = true;
         controller = new AbortController();
-        const deadline = setTimeout(() => controller.abort(), 16000);
-        setRecord(/** 合并同一查询的新结果；场景服务短暂不可用时保留先前可见场景以免界面闪空。 */ (old) => old.key === key ? {...old, loading: !old.value, refreshing: true} :
-          {key, value: null, error: null, loading: true, refreshing: true});
+        const deadline = setTimeout(() => controller.abort(), new URLSearchParams(key).get('view') === 'progress' ? 40000 : 16000);
+        setRecord((old) => old.key === key && old.value ? old : old.key === key
+          ? {...old, loading: true, refreshing: true}
+          : {key, value: null, error: null, loading: true, refreshing: true});
         try {
-          const value = await requestWorkbench(key, {signal: controller.signal});
-          if (!stopped) setRecord(/** 合并同一查询的新结果；场景服务短暂不可用时保留先前可见场景以免界面闪空。 */ (old) => {
-            if (value.scenes && old.key === key && old.value?.scenes) {
+          const response = await requestWorkbench(key, {signal: controller.signal});
+          if (!stopped) setRecord((old) => {
+            let value = response;
+            if (response.scenes && old.key === key && old.value?.scenes) {
               const prior = old.value.scenes.runs || [];
-              if (value.scenes.status === 'unavailable') value.scenes.runs = prior;
-              else value.scenes.runs = (value.scenes.runs || []).map((row) => row.error
-                ? {...(prior.find((previous) => previous.run_id === row.run_id) || row), error: row.error} : row);
+              const runs = response.scenes.status === 'unavailable' ? prior : (response.scenes.runs || []).map((row) => row.error
+                ? {...(prior.find((previous) => previous.run_id === row.run_id) || row),
+                    ...Object.fromEntries(['error', 'diagnostic_id', 'code', 'error_type', 'status', 'partial', 'stale']
+                      .filter((field) => field in row).map((field) => [field, row[field]]))} : row);
+              value = {...response, scenes: {...response.scenes, runs}};
             }
-            return {key, value, error: null, loading: false, refreshing: false, updatedAt: new Date().toISOString()};
+            const unchanged = old.key === key && sameSnapshot(old.value, value);
+            if (unchanged && old.error == null && !old.delayed && !old.refreshing) return old;
+            return {key, value, error: null, delayed: false, loading: false, refreshing: false,
+              updatedAt: unchanged ? old.updatedAt : new Date().toISOString()};
           });
         } catch (error) {
-          if (!stopped) {
+          if (!stopped) setRecord((old) => {
             const timedOut = controller.signal.aborted;
-            setRecord(old => ({...old, key, delayed: timedOut && Boolean(interval),
-              error: timedOut ? (interval ? null : '请求超时，请重试。') : error.message,
-              loading: timedOut && Boolean(interval) && !old.value, refreshing: false}));
-          }
+            const next = {...old, key, delayed: timedOut && Boolean(interval),
+              error: timedOut ? (interval ? null : 'Request timed out, please retry.') : error.message,
+              loading: timedOut && Boolean(interval) && !old.value, refreshing: false};
+            return old.key === next.key && old.error === next.error && old.delayed === next.delayed &&
+              old.loading === next.loading && old.refreshing === next.refreshing ? old : next;
+          });
         } finally {
-          clearTimeout(deadline); inFlight = false;
-          if (!stopped && interval && active && document.visibilityState !== 'hidden') timer = setTimeout(load, interval);
+          clearTimeout(deadline);
+          inFlight = false;
+          schedule();
         }
       };
-      /** 页面恢复可见时清除旧定时器，并立即刷新活动查询。 */
+      loadRef.current = load;
       const resume = () => {
-        clearTimeout(timer);
-        if (active && document.visibilityState !== 'hidden') load();
+        clearTimer();
+        if (shouldPollRef.current && document.visibilityState !== 'hidden') load();
       };
       load();
       if (interval) document.addEventListener('visibilitychange', resume);
-      return () => {stopped = true; clearTimeout(timer); controller?.abort(); document.removeEventListener('visibilitychange', resume);};
-    }, [requestWorkbench, key, revision, interval, active]);
+      return () => {
+        stopped = true;
+        clearTimer();
+        controller?.abort();
+        document.removeEventListener('visibilitychange', resume);
+        if (loadRef.current === load) loadRef.current = null;
+      };
+    }, [requestWorkbench, key, revision, interval]);
+
+    React.useEffect(() => {
+      if (!key || !interval || !shouldPoll || document.visibilityState === 'hidden') {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+        return;
+      }
+      if (!timerRef.current) timerRef.current = setTimeout(() => loadRef.current?.(), interval);
+    }, [key, interval, shouldPoll]);
+
     return record.key === key ? record : {value: null, error: null, loading: Boolean(key)};
   }
-
-  /** 使用交叉观察器跟踪面板是否可见，卸载时解除观察。 */
+  /** Use IntersectionObserver to track panel visibility, disconnecting on unmount. */
   function usePanelVisible(ref) {
     const [visible, setVisible] = React.useState(false);
     React.useEffect(() => {

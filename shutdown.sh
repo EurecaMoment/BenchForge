@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 一键关停：DSH Web -> BenchForge 服务 -> PostgreSQL（--keep-db 可保留数据库）
-# Isaac Sim gRPC 服务（本地 mock 或远程仿真器）不在此管理，需单独手动停止。
+# Stop DSH Web, BenchForge and PostgreSQL in order. Use --keep-db to retain the database.
+# Stop local or remote Isaac Sim gRPC services separately.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,28 +24,28 @@ for arg in "$@"; do
     --keep-db) KEEP_DB=1 ;;
     --for-restart) RESTART=1 ;;
     -h | --help)
-      echo "用法: ./shutdown.sh [--keep-db]"
+      echo "Usage: ./shutdown.sh [--keep-db]"
       exit 0
       ;;
-    *) echo "未知参数: $arg" >&2; exit 2 ;;
+    *) echo "Unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 
-# 校验保存的PID与预期命令一致后停止所属进程组，等待退出并在必要时强制结束。
+# Verify the PID and command before stopping the process group. Force termination only after the timeout.
 stop_process() {
   local name="$1" pidfile="$2" expected pid command group target matched=0
   shift 2
   if [ ! -f "$pidfile" ]; then
-    echo "  $name 未由本脚本启动"
+    echo "  $name was not started by this script"
     return 0
   fi
   pid="$(<"$pidfile")"
   if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
-    echo "  $name 的 PID 记录无效，保留记录" >&2
+    echo "  Invalid PID for $name. Keeping the PID file." >&2
     return 1
   fi
   if ! kill -0 "$pid" 2>/dev/null; then
-    echo "  $name 的记录进程已退出"
+    echo "  The recorded $name process has exited"
     rm -f "$pidfile"
     return 0
   fi
@@ -57,7 +57,7 @@ stop_process() {
     fi
   done
   if [ "$matched" -eq 0 ]; then
-    echo "  $name 的 PID 与预期命令不符，保留进程和记录" >&2
+    echo "  PID mismatch for $name. Keeping the process and PID file." >&2
     return 1
   fi
   # start.sh uses setsid. Stop the owned session's process group so the Python
@@ -65,7 +65,7 @@ stop_process() {
   group="$(ps -p "$pid" -o pgid= 2>/dev/null | tr -d ' ' || true)"
   target="$pid"
   [ "$group" = "$pid" ] && target="-$pid"
-  echo "  停止 $name (PID: $pid)"
+  echo "  Stopping $name (PID: $pid)"
   kill -TERM -- "$target" 2>/dev/null || true
   for _ in $(seq 1 20); do
     kill -0 -- "$target" 2>/dev/null || break
@@ -73,7 +73,7 @@ stop_process() {
   done
   if kill -0 -- "$target" 2>/dev/null && ! kill -KILL -- "$target" 2>/dev/null \
     && kill -0 -- "$target" 2>/dev/null; then
-    echo "  $name 仍在运行，保留进程记录" >&2
+    echo "  $name is still running. Keeping its PID file." >&2
     return 1
   fi
   rm -f "$pidfile"
@@ -93,10 +93,10 @@ if [ "$RESTART" -eq 1 ] && [ -n "$DB_PROJECT" ]; then
   fi
 fi
 
-echo "[1/3] 停止 BenchForge DSH Web"
+echo "[1/3] Stopping BenchForge DSH Web"
 stop_process "DSH Web" "$DSH_PID_FILE" "$ROOT/benchforge.py start"
 
-echo "[2/3] 停止 BenchForge 服务"
+echo "[2/3] Stopping BenchForge"
 if [ -f "$SERVICE_PID_FILE" ] || [ ! -f "$LEGACY_PID_FILE" ]; then
   stop_process "BenchForge" "$SERVICE_PID_FILE" "$ROOT/benchforge_app.py serve" \
     "server.http_api --config $SERVER_CONFIG"
@@ -106,23 +106,23 @@ if [ -f "$LEGACY_PID_FILE" ]; then
     "spatialforge.service --config $LEGACY_CONFIG"
 fi
 
-# Isaac Sim gRPC 服务（本地 mock 或远程仿真器）不在此管理，需单独手动停止。
+# Stop local or remote Isaac Sim gRPC services separately.
 
 if [ "$KEEP_DB" -eq 1 ]; then
-  echo "[3/3] 保留 PostgreSQL"
+  echo "[3/3] Keeping PostgreSQL running"
   if [ -n "$DB_PROJECT" ]; then
     mkdir -p "$RUN_DIR"
     printf '%s\n' "$DB_PROJECT" > "$DB_PROJECT_FILE"
   fi
 elif [ -z "$DB_PROJECT" ]; then
-  echo "[3/3] 本实例没有记录的 PostgreSQL 项目"
+  echo "[3/3] No PostgreSQL project recorded for this instance"
 else
-  echo "[3/3] 停止 PostgreSQL ($DB_PROJECT)"
+  echo "[3/3] Stopping PostgreSQL ($DB_PROJECT)"
   "$PY" benchforge_app.py db --stop --project "$DB_PROJECT"
   mkdir -p "$RUN_DIR"
   : > "$DB_PROJECT_FILE"
 fi
 
-echo "已停止。"
-echo "💡 提示：下次重启 dsh-home/sessions 还在，旧浏览器 tab 刷新就能续上。"
-echo "   只有在 session 完全损坏时才需要 rm -rf .benchforge/dsh-home"
+echo "Shutdown complete."
+echo "Sessions persist in dsh-home/sessions. Refresh your browser tab after restarting to resume."
+echo "   Only run rm -rf .benchforge/dsh-home if the session store is irreparably corrupted."

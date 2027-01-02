@@ -34,67 +34,6 @@
           "C09-T01": 10,
           "C11-T01": 10
         },
-        "split": "mixed",
-        "requested_split": "train",
-        "preserve_source_splits": true,
-        "per_partition": {
-          "train": 40,
-          "dev": 30,
-          "test": 30
-        },
-        "per_template_partitions": {
-          "C01-T01": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C01-T02": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C01-T03": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C03-T01": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C04-T01": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C04-T02": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C05-T01": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C07-T02": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C09-T01": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          },
-          "C11-T01": {
-            "train": 4,
-            "dev": 3,
-            "test": 3
-          }
-        },
-        "sft_split": "train",
         "sft_items": 40,
         "public_asset_count": 970,
         "training_bundle_eligible": false,
@@ -155,14 +94,7 @@
         "authority_bundle": "/slow_share2/jby/BenchForgeV2/example/SpatialForge/bench-office100/work/formal-pipeline-20261107-final/steps/package/authority_bundle.zip",
         "dataset": "/slow_share2/jby/BenchForgeV2/example/SpatialForge/bench-office100/work/formal-pipeline-20261107-final/steps/questions/dataset",
         "accepted": 100,
-        "split": "mixed",
-        "per_partition": {
-          "train": 40,
-          "dev": 30,
-          "test": 30
-        },
         "public_asset_count": 970,
-        "sft_split": "train",
         "sft_items": 40,
         "training_bundle_eligible": false,
         "quality_report": "/slow_share2/jby/BenchForgeV2/example/SpatialForge/bench-office100/work/formal-pipeline-20261107-final/steps/questions/dataset/quality_report.json",

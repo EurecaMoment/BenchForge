@@ -6,19 +6,19 @@ COLORS={'red':'#c94842','blue':'#356bb1','green':'#438763','orange':'#d88a30','p
 SHAPES=['rectangle','ellipse','triangle','pentagon','hexagon','cross','ring','arrow']
 
 
-# 按给定角度旋转二维向量，返回旋转后的坐标。
+# Rotate a 2D vector by a given angle and return the rotated coordinates.
 def rotate(p, degrees):
     a=math.radians(degrees);c,s=math.cos(a),math.sin(a)
     return [c*p[0]-s*p[1],s*p[0]+c*p[1]]
 
 
-# 由对象中心位置和尺寸计算二维轴对齐边界框。
+# Compute a 2D axis-aligned bounding box from an object's center position and dimensions.
 def bbox(o):
     x,y=o['position'];w,h=o['size']
     return [x-w/2,y-h/2,x+w/2,y+h/2]
 
 
-# 按模板、种子和难度构造对象、运动、变换及交互剧本的私有场景。
+# Construct private scenarios for objects, motion, transformations, and interaction scripts based on templates, seeds, and difficulty levels.
 def create_scene(template, seed, difficulty=1, group=None):
     rng=random.Random(seed);profile=template['scene_profile'];family=template['scene_family']
     count=min(8,4+difficulty+rng.randrange(2))
@@ -120,8 +120,8 @@ def create_scene(template, seed, difficulty=1, group=None):
         if profile=='turning':
             elapsed=t-times[0]
             point=[p[0]+turn_sign*max(0,elapsed-turn_time)*abs(v[1]),p[1]+min(elapsed,turn_time)*v[1]]
-            if template['query'] in ['crossing','stationary','decelerate']:
-                point[0] += turn_sign*(.9+.2*(seed%5))*max(0,elapsed-turn_time)
+            # All queries reuse the same rendered frames for this world.
+            point[0] += turn_sign*(.9+.2*(seed%5))*max(0,elapsed-turn_time)
         positions.append(point)
     # Apply an independently sampled sequence treatment, so event questions
     # cannot infer the answer from a profile name or a fixed motion direction.
@@ -203,7 +203,7 @@ def create_scene(template, seed, difficulty=1, group=None):
                    'budget':18+2*difficulty,'failure':profile if 'failure' in profile else None}}
 
 
-# 把私有米制合成几何渲染为公开观察图，按需选择帧或隐藏标识。
+# Render private metric synthetic geometry into public observation images, selecting frames or hiding identifiers as needed.
 def render(scene, path, frame=None, hide_labels=False):
     """Metric synthetic diagram. Geometry is private; pixels are the observation."""
     from PIL import Image
@@ -214,6 +214,7 @@ def render(scene, path, frame=None, hide_labels=False):
         x=offset+i*scale;d.line((x,offset,x,620),fill='#dfdcd5');d.line((offset,x,620,x),fill='#dfdcd5')
         d.text((x+2,4),str(i),fill='#554f49');d.text((2,x),str(i),fill='#554f49')
     if frame is not None:d.text((25,625),f't = {scene["motion"]["times"][frame]} s',fill='#222222')
+    foreground = None
     for i,obj in enumerate(scene['objects']):
         o=dict(obj)
         if frame is not None and i==0:o['position']=scene['motion']['positions'][frame]
@@ -236,6 +237,9 @@ def render(scene, path, frame=None, hide_labels=False):
             d.polygon([(cx+x*rx,cy+y*ry) for x,y in points],fill=color)
         # An explicit heading marker makes otherwise symmetric objects observable.
         dx,dy=rotate([min(rx,ry)*.8,0],o['heading'])
+        if o['id'] == scene.get('foreground_heading'):
+            foreground = cx, cy, dx, dy
+            continue
         d.line((cx,cy,cx+dx,cy+dy),fill='white',width=3);d.ellipse((cx+dx-2,cy+dy-2,cx+dx+2,cy+dy+2),fill='black')
     # Labeled wireframes make every queried bounding rectangle observable even
     # in containment scenes. Labels belong to the rectangle, not its draw order.
@@ -246,6 +250,12 @@ def render(scene, path, frame=None, hide_labels=False):
             label=str(i);lx=x0;ly=max(20,y0-13)
             d.rectangle((lx-1,ly-1,lx+9,ly+11),fill='white')
             d.text((lx,ly),label,fill='#222222')
+    # Draw the queried marker above overlapping fills and labels. A containing
+    # region can otherwise hide every pixel that encodes the target's heading.
+    if foreground:
+        cx, cy, dx, dy = foreground
+        d.line((cx, cy, cx + dx, cy + dy), fill='white', width=3)
+        d.ellipse((cx + dx - 2, cy + dy - 2, cx + dx + 2, cy + dy + 2), fill='black')
     if scene.get('show_gravity'):
         dx,dy=rotate([0,45],scene['gravity_angle']);d.line((565,75,565+dx,75+dy),fill='#222222',width=3)
         d.ellipse((561,71,569,79),fill='#222222');d.ellipse((558+dx,68+dy,572+dx,82+dy),fill='#9b8042')

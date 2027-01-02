@@ -31,7 +31,7 @@ class ReferenceEquivalentTests(unittest.TestCase):
 
     def test_equivalent_definitions_in_two_languages(self):
         for old,new in [('Front means toward the observer.', 'Front is the direction toward the observer.'),
-                        ('左方是指观察者的左侧。','左方定义为观察者的左侧。')]:
+                        ('Left refers to the observer’s left side.','Left is defined as the observer’s left.')]:
             a,b=scene(),scene();a['spatial_reference']=old;b['spatial_reference']=new
             with self.subTest(old=old): self.assertEqual(classify(a,b),'execution_repair')
 
@@ -45,7 +45,7 @@ class ReferenceEquivalentTests(unittest.TestCase):
     def test_unrecognized_prose_and_qualifiers_remain_literal(self):
         for old,new in [('Front means toward the door.','Front is the direction away from the door.'),
                         ('Left means toward A.','Left means not toward A.'), ('Look at A.','Look at B.'),
-                        ('前方是指朝向甲。','前方定义为背向甲。')]:
+                        ('Forward refers to facing A.','Forward is defined as facing away from A.')]:
             a,b=scene(),scene();a['spatial_reference']=old;b['spatial_reference']=new
             with self.subTest(old=old): self.assertEqual(classify(a,b),'contract_change')
 

@@ -11,7 +11,7 @@ from storage.artifacts import write_json as write
 from storage.artifacts import write_jsonl as jsonl
 
 
-# 将题目绑定到唯一证据，分离公开材料与私有来源并构建基准数据集。
+# Bind questions to unique evidence, separate public materials from private sources, and construct benchmark datasets.
 def build(args, directory):
     records = rows(args["evidence"])
     evidence = {r["id"]: r for r in records}
@@ -59,7 +59,7 @@ def build(args, directory):
         gold.append({"id": item["id"], "answer": answer, "evidence_id": record["id"],
                      "answer_field": item["answer_field"], "provenance": {**record["provenance"], "path": str(target.relative_to(private))},
                      'assets': assets,
-                     "template": item.get("template", "unspecified"), "split": item.get("split", "dev")})
+                     "template": item.get("template", "unspecified")})
     jsonl(public / "items.jsonl", visible)
     jsonl(private / "gold.jsonl", gold)
     distribution = Counter(json.dumps(r["answer"], sort_keys=True) for r in gold)

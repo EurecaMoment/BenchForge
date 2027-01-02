@@ -3,29 +3,31 @@ import {z} from 'zod';
 const reviewStates = ['waiting_user','paused','needs_input','check_failed','elapsed','continued','superseded'];
 export const ReviewSnapshot = z.object({
   review_id:z.number().int().positive(), stage:z.string(), artifact:z.string(),
-  deadline:z.number(), state:z.enum(reviewStates), revision:z.number().int().nonnegative().optional(),
+  deadline:z.number(), state:z.enum(reviewStates), continuation_mode:z.enum(['timed','manual','automatic']).optional(), revision:z.number().int().nonnegative().optional(),
 });
 const pending = new Set(['waiting_user','paused','needs_input','check_failed']);
 const released = new Set(['elapsed','continued']);
 const gateStates = new Set(['planned','running','incomplete',...pending]);
 
 /** Only domain receipts supply state; a local clock never releases a review. */
-/** 合并并校验阶段复核快照，只保留已知状态及有效标识和版本字段。 */
+/** Merge and validate stage review snapshots, retaining only known states and valid identifier and version fields. */
 export function reviewSnapshot(receipt, previous) {
   if (!receipt || ![...pending,...released,'superseded'].includes(receipt.state)) return null;
-  const parsed = ReviewSnapshot.safeParse({...previous,...receipt,
+  const candidate = {...previous,...receipt,
     review_id:receipt.review_id ?? previous?.review_id,
-    artifact:receipt.artifact || previous?.artifact, revision:receipt.revision});
+    artifact:receipt.artifact || previous?.artifact};
+  if (receipt.revision === undefined) delete candidate.revision;
+  const parsed = ReviewSnapshot.safeParse(candidate);
   return parsed.success ? parsed.data : null;
 }
 
-/** 将有效复核快照包装为通知来源，并保存前一次复核标识。 */
+/** Wrap the valid review snapshot as a notification source and save the previous review identifier. */
 export function reviewNotice(receipt, previous) {
   const review = reviewSnapshot(receipt, previous);
   return review ? {review, previousReviewId:previous?.review_id} : {};
 }
 
-/** 判断通知是否仍对应当前复核，拒绝旧复核或较低版本覆盖新状态。 */
+/** Determine if the notification still corresponds to the current review, rejecting overwrites of new states by older reviews or lower versions. */
 export function currentReviewSnapshot(current, review, {previousReviewId, allowNewReview=false}={}) {
   if (!current) return allowNewReview;
   if (current.review_id !== review.review_id)
@@ -35,7 +37,7 @@ export function currentReviewSnapshot(current, review, {previousReviewId, allowN
     review.revision !== undefined && review.revision >= current.revision;
 }
 
-/** 仅把仍然有效的复核通知合入当前视图，并同步门禁相关的生产状态。 */
+/** Merge only still-valid review notifications into the current view and synchronize gate-related production state. */
 export function reviewChanges(view, source) {
   const current = view.review, parsed = ReviewSnapshot.safeParse(source?.review);
   if (!current || !parsed.success) return {};

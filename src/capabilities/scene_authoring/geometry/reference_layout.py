@@ -28,6 +28,37 @@ def _unit(vector, name):
     return vector / length
 
 
+def ground_camera_pose(depth, mask, intrinsics):
+    """Estimate a Z-up draft camera from visible floor pixels and their original DA3 depths."""
+    ys, xs = np.nonzero(mask & np.isfinite(depth) & (depth > 0))
+    if len(xs) < 12:
+        return None
+    stride = max(1, len(xs) // 4096)
+    xs, ys = xs[::stride], ys[::stride]
+    rays = np.column_stack((xs, ys, np.ones(len(xs)))) @ np.linalg.inv(intrinsics).T
+    points = rays * depth[ys, xs, None]
+    kept = points
+    for _ in range(2):
+        center = kept.mean(axis=0)
+        _, spread, axes = np.linalg.svd(kept - center, full_matrices=False)
+        if spread[1] < 1e-6:
+            return None
+        up = axes[-1]
+        if up[1] > 0:
+            up = -up
+        height = float(-center @ up)
+        residual = np.abs(points @ up + height)
+        median = float(np.median(residual))
+        kept = points[residual <= max(.015, median * 2.7)]
+    if height <= 0 or -up[1] < .25 or median > max(.03, height * .08):
+        return None
+    right = _unit(np.array([1., 0., 0.]) - up[0] * up, 'ground horizontal')
+    transform = np.eye(4)
+    transform[:3, :3] = np.stack((right, np.cross(up, right), up))
+    transform[2, 3] = height
+    return transform
+
+
 def scene_camera_calibration(camera, image_size):
     """Convert a SceneProgram camera into OpenCV pixel intrinsics and pose."""
     width, height = image_size
@@ -279,6 +310,7 @@ def analyze_reference_layout(depth_map, objects, image_size, *, depth_type, unit
             raise ValueError(f'duplicate object_id: {object_id}')
         identities.add(object_id)
         stats = _mask_record(item.get('mask'), image_size, object_id)
+        extent = _mask_record(item['extent_mask'], image_size, object_id) if 'extent_mask' in item else stats
         values = depth[stats['center_sample'] & valid_depth]
         if not len(values):
             values = depth[stats['mask'] & valid_depth]
@@ -290,7 +322,9 @@ def analyze_reference_layout(depth_map, objects, image_size, *, depth_type, unit
                 raise ValueError(f'{object_id}: metric depth must be positive')
         raw_median = float(np.median(values))
         records.append({'object_id': object_id, 'label': item.get('label', object_id),
-                        'mask_stats': stats, 'depth_raw_median': raw_median,
+                        'mask_stats': stats, 'extent_px': (extent['width_px'], extent['height_px']),
+                        'projection_center_px': extent['center'],
+                        'depth_raw_median': raw_median,
                         'depth_raw_range': [float(np.quantile(values, .1)), float(np.quantile(values, .9))],
                         'mesh_bounds': item.get('mesh_bounds'), 'mesh_vertices': item.get('mesh_vertices'),
                         'asset_id': item.get('asset_id')})
@@ -330,13 +364,17 @@ def analyze_reference_layout(depth_map, objects, image_size, *, depth_type, unit
         projected_size = None
         if distance is not None and intrinsics is not None:
             fx, fy = float(intrinsics[0, 0]), float(intrinsics[1, 1])
-            projected_size = {'width_m': stats['width_px'] * distance / fx,
-                              'height_m': stats['height_px'] * distance / fy,
+            projected_size = {'width_m': row['extent_px'][0] * distance / fx,
+                              'height_m': row['extent_px'][1] * distance / fy,
                               'depth_m': None,
                               'method': 'fronto-parallel pinhole projection of SAM3 mask bounds'}
-            camera_xyz = np.linalg.inv(intrinsics) @ [center[0], center[1], 1.0]
+            camera_xyz = np.linalg.inv(intrinsics) @ [*row['projection_center_px'], 1.0]
             camera_xyz = (camera_xyz / camera_xyz[2] * distance).tolist()
             row_result['camera_position_m'] = camera_xyz
+            x, y, z = camera_xyz
+            row_result['camera_bearing_deg'] = {
+                'azimuth_right': math.degrees(math.atan2(x, z)),
+                'elevation_up': math.degrees(math.atan2(-y, math.hypot(x, z)))}
             row_result['projected_size_m'] = projected_size
             if transform is not None:
                 world_xyz = (transform[:3, :3] @ np.asarray(camera_xyz) + transform[:3, 3]).tolist()

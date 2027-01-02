@@ -1,46 +1,46 @@
-# 场景操作与会话边界
+# Scene operations and session boundaries
 
-这些说明用于理解已公开的持久场景操作。它们不是固定可用性清单：先查询 `guide` 的完整能力或产品功能，实际字段和可用性以当前服务为准。
+These instructions are for understanding publicly available persistent scene operations. They are not a fixed availability list: first query the full capabilities or product features of `guide`; actual fields and availability are subject to the current service.
 
-## 三种名称与两类会话
+## Three naming conventions and two session types
 
-| 标识位置 | 标准场景示例 | 扩展场景示例 |
+| Identifier Location | Standard Scenario Example | Extended Scenario Example |
 | --- | --- | --- |
-| 能力名 / `guide.operation` | `extension.asset.import` | `extension.extended.asset.import` |
+| Capability Name / `guide.operation` | `extension.asset.import` | `extension.extended.asset.import` |
 | `submit.request.extension.operation` | `asset.import` | `extended.asset.import` |
-| 产品目录 ID / `invoke.feature_id` | 目录可能返回 `sessions.asset.import` | 目录可能返回 `sessions.extended.asset.import` |
+| Product Catalog ID / `invoke.feature_id` | Catalog may return `sessions.asset.import` | Catalog may return `sessions.extended.asset.import` |
 
-产品 ID 必须取自实时目录。只有能力名的 `extension.` 前缀在原生提交时移除；其后的 `extended.` 是操作命名空间，不能随意删除。
+Product IDs must be taken from the live catalog. Only the `extension.` prefix in capability names is removed during native submission; the subsequent `extended.` is an operation namespace and must not be arbitrarily deleted.
 
-不同操作族创建独立会话；不要将标准 `session_id` 交给扩展族，也不要用扩展族的机器人、传感器参数调用同名标准场景操作。原有多机器人或多世界能力是否可用，需单独查询相关操作的 schema、范围与结果；标准刚体采集成功不证明这些能力也成功。
+Different operation families create independent sessions; do not pass standard `session_id` to extension families, nor use extension family robot or sensor parameters to call same-named standard scene operations. Availability of existing multi-robot or multi-world capabilities must be queried separately via the relevant operation's schema, scope, and results; success in standard rigid-body capture does not prove these capabilities also succeed.
 
-## 标准持久场景的常见顺序
+## Common sequence for standard persistent scenes
 
-上传真实 USD 及所需依赖 → `asset.import` → 可选 `scene.edit` → `physics.step` → `world.observe` / `scene.inspect` → `scene.capture` / `scene.export` → 下载并验收 → 不再使用时 `scene.close`。
+Upload real USD and required dependencies → `asset.import` → optional `scene.edit` → `physics.step` → `world.observe` / `scene.inspect` → `scene.capture` / `scene.export` → download and accept → `scene.close` when no longer needed.
 
-每次修改场景后重新完成步进，才能读取与当前场景相符的物理观测或采集。各变更操作等待成功后再执行依赖它的下一步；保存场景会话与相应作业回执。
+Re-complete stepping after each scene modification to read physical observations or collections consistent with the current scene. Wait for each change operation to succeed before executing dependent next steps; save scene sessions and corresponding job receipts.
 
-| 操作 | 关键输入与边界 |
+| Operation | Key Inputs and Boundaries |
 | --- | --- |
-| `asset.import` | 上传句柄 `source={asset_id,relative_path}`；可选 `path`、`session_id`、`fix_base`、`mass_kg`、`physics`、`source_up_axis`。标准场景接收 USD 系列，不由此推断支持 URDF/MJCF/GLB |
-| `scene.edit` | `session_id`、`changes`；有界变换或语义标签修改，不是任意 USD 编辑 |
-| `physics.step` | `session_id`、`steps`、`dt`；按实时范围设置步长与步数，保存测得的物理回执 |
-| `world.observe` | `session_id`、可选 `bodies`；标准实现仅接受 `imu=false`、`contacts=false`，没有 `robots` 参数 |
-| `scene.inspect` | `session_id`、`limit`、`cursor`；标准实现无 `path` 过滤。按 `has_more` 和原样返回的 `next_cursor` 翻页 |
-| `scene.capture` | 开放会话用 `cameras` 传入已定义的相机 prim 路径。已沉降、以 `delete=false` 关闭的快照可按在线 schema 用 `camera_views` 临时指定静态机位。两者均可设置 `size`、`spp`、`annotations` |
-| `scene.export` | `session_id`、`format=usd|usdz`；标准实现没有 `zip` 格式，文件通过作业清单下载 |
-| `scene.close` | `session_id`、可选 `delete=false`；关闭保留历史产物，不等于删除文件 |
+| `asset.import` | Upload handle `source={asset_id,relative_path}`; optional `path`, `session_id`, `fix_base`, `mass_kg`, `physics`, `source_up_axis`. Standard scenes accept USD formats; URDF/MJCF/GLB support is not inferred from this. |
+| `scene.edit` | `session_id`, `changes`; bounded transformations or semantic label modifications, not arbitrary USD edits |
+| `physics.step` | `session_id`, `steps`, `dt`; set step size and count within real-time range, save measured physics receipts |
+| `world.observe` | `session_id`, optional `bodies`; the standard implementation only accepts `imu=false` and `contacts=false`, with no `robots` parameter |
+| `scene.inspect` | `session_id`, `limit`, `cursor`; standard implementation has no `path` filter. Paginate using `has_more` and the returned `next_cursor` as-is |
+| `scene.capture` | For open sessions, pass defined camera prim paths via `cameras`. Settled snapshots closed with `delete=false` can temporarily specify static camera positions using `camera_views` according to the online schema. Both can set `size`, `spp`, and `annotations` |
+| `scene.export` | `session_id`, `format=usd|usdz`; standard implementation has no `zip` format, files downloaded via job manifest |
+| `scene.close` | `session_id`, optional `delete=false`; closing preserves historical artifacts, does not equal deleting files |
 
-导入不传 `fix_base` 时保留已编写的 USD 引用；显式传入时才执行资产归一与碰撞配置，`false` 还创建动态刚体。`mass_kg` 仅对该动态刚体生效。`physics` 的摩擦与恢复系数影响接触；`collider` 与 `mass_source` 只记录调用方元数据，不改变碰撞器选择或质量。参数被接受不代表所有元数据都会改变仿真行为。
+When importing without passing `fix_base`, retain existing USD references. Asset normalization and collision configuration are executed only when explicitly passed; `false` also creates a dynamic rigid body. `mass_kg` applies only to that dynamic rigid body. Friction and restitution coefficients in `physics` affect contact. `collider` and `mass_source` record caller metadata only and do not alter collider selection or mass. Acceptance of parameters does not imply all metadata changes simulation behavior.
 
-## 多相机、并发与验收
+## Multi-camera, concurrency, and acceptance
 
-按实时合同拆分相机批次；同一次物理状态下采集的多个视角不能冒充多个轨迹时刻。并发提交、可同时观察多个作业和仿真器实际并行执行是不同能力。标准持久场景实现会排队执行 Kit 操作、依次渲染相机，不能仅根据接口返回快就声称 GPU 并行。
+Split camera batches according to the real-time contract; multiple views captured under the same physical state cannot masquerade as multiple trajectory timestamps. Concurrent submission, simultaneous observation of multiple jobs, and actual parallel execution by the simulator are distinct capabilities. Standard persistent scene implementations queue Kit operations and render cameras sequentially; do not claim GPU parallelism solely based on fast interface returns.
 
-### 采集同一场景的多个仿真时刻
+### Capture multiple simulation timestamps for the same scene
 
-1. 从已验收场景开始时，用 `benchforge_scene_evidence` 取得原样导出的 `scene.usdz`。上传时传入 `request={task_id,revision}`，再用返回的资产句柄执行 `asset.import`，保留原场景的几何和物理设置。保存源修订、导入作业和新会话 ID。新会话使用自己的仿真时钟。
-2. 查在线目录确认后续操作均受支持。用 `scene.inspect` 查出实际 Camera prim 和刚体路径。需要移动相机时，在同一个开放会话中用 `scene.edit` 修改该相机的位姿，再按计划中的 `dt` 执行 `physics.step`。
-3. 等步进成功后，用 `world.observe` 读取本步刚体状态，用 `scene.capture` 传入 `cameras=[相机 prim 路径]` 和 `annotations=true`。两项作业均成功后再推进下一步。计划要求五个时刻时，保留五个严格递增的原生 tick，逐组按会话、tick 和帧 ID 对齐图像、深度、实例、相机标定与体状态，保存原生作业和产物。
-4. 完成移动相机轨迹后，在原会话用 `register_trajectory` 提交导入作业和每个时刻的四个原生作业 ID。先取得 `episode.id`，再标注和生成候选，通过 `provenance.native_episode_id` 引用。详见[登记示例](tool-api.md)。
-5. 从已关闭的验收快照补拍静态测量视角可用 `capture_views`。其机位共享同一 tick。将逐时观测与静态样本的来源分别提交阶段审核，按生产校验回执记录实际通过项。若运行时缺少必需操作，报告缺失的操作和观测。
+1. When starting from an accepted scene, use `benchforge_scene_evidence` to obtain the `scene.usdz` exported as-is. Pass `request={task_id,revision}` during upload, then use the returned asset handle to execute `asset.import`, preserving the original scene's geometry and physics settings. Save the source revision, import job, and new session ID. The new session uses its own simulation clock.
+2. Check the online catalog to confirm subsequent operations are supported. Use `scene.inspect` to find actual Camera prims and rigid body paths. To move the camera, modify its pose using `scene.edit` within the same open session, then execute `physics.step` with the `dt` from the plan.
+3. After successful stepping, use `world.observe` to read the rigid body state for the current step. Call `scene.capture` with `cameras=[Camera prim path]` and `annotations=true`. Proceed to the next step only after both jobs succeed. When the plan requires five timestamps, retain five strictly increasing native ticks, align images, depth, instances, camera calibration, and body state per group by session, tick, and frame ID, and save native jobs and artifacts.
+4. After completing the camera trajectory, use `register_trajectory` in the original session to submit the import job and the four native job IDs for each timestamp. First obtain `episode.id`, then annotate and generate candidates, referencing them via `provenance.native_episode_id`. See [registration example](tool-api.md).
+5. Use `capture_views` to retake static measurement views from a closed acceptance snapshot. Its camera positions share the same tick. Submit time-series observations and static samples separately for stage review, recording actual passed items according to production validation receipts. If the runtime lacks required operations, report the missing operations and observations.

@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 
+from capabilities.isaac_sim.scene_errors import UnsupportedScene
 from capabilities.scene_authoring.catalog.native import ASSETS
 from capabilities.scene_authoring.catalog.native_reference import native_references, validate_native_reference
 
@@ -11,22 +12,10 @@ UNSUPPORTED_MATERIAL_FIELDS = (
 )
 
 
-class UnsupportedScene(ValueError):
-    """An explicit requirement has no faithful SceneProgram adapter mapping."""
-    code = 'unsupported_scene'
-
-    # 保存结构化的不支持问题，并构建场景能力异常。
-    def __init__(self, message, *, issues=()):
-        self.issues = list(issues)
-        super().__init__(message)
-
-
-# 检查场景对适配器的要求，遇到不支持项即阻止执行。
 def validate_scene_requirements(program, settings=None):
     _require_supported(scene_requirement_issues(program, settings=settings))
 
 
-# 在准入前验证上传句柄是否属于当前会话，返回原生引用问题。
 def native_reference_issues(program, settings=None):
     """Check uploaded handles against the current conversation before admission."""
     from service_access.access_scope import current_access
@@ -51,39 +40,67 @@ def native_reference_issues(program, settings=None):
     return issues
 
 
-# 校验场景中的原生资产引用，并将发现的问题作为异常返回。
+# Validate native asset references in the scene and return discovered issues as exceptions.
 def validate_native_references(program, settings=None):
     _require_supported(native_reference_issues(program, settings))
 
 
-# 仅保留列表形式的声明，其他值视为空以便继续收集独立问题。
+# Retain only list-form declarations, treating other values as empty to continue collecting independent issues.
 def _records(value):
     return value if isinstance(value, list) else []
 
 
-# 构造带字段路径、对象标识和阻断级别的能力不支持问题。
+# Construct capability-unsupported issues with field paths, object identifiers, and blocking levels.
 def _issue(path, message, object_id=None):
     return {'code': 'unsupported_capture_requirement', 'path': path, 'message': message,
             'basis': 'isaac_sim_capture_adapter', 'severity': 'error', 'blocking': True,
             **({'object_ids': [object_id]} if isinstance(object_id, str) else {})}
 
 
-# 收集场景要求中的适配器限制，不把动作声明隐式转换为原生命令。
+def _action_issues(program, issue, message):
+    field = 'interactions' if 'interactions' in program else 'affordances'
+    return [issue(f'/{field}/{index}', message, row.get('object_id'))
+            for index, row in enumerate(_records(program.get(field)))
+            if isinstance(row, dict) and row.get('action') in ('apply_force', 'robot_push', 'record_trajectory')]
+
+
 def scene_requirement_issues(program, *, settings=None):
     """Actions have no implicit SceneProgram-to-native command mapping."""
     if not isinstance(program, dict):
         return []
-    field = 'interactions' if 'interactions' in program else 'affordances'
-    return native_reference_issues(program, settings) + [_issue(f'/{field}/{index}',
-                   'This SceneProgram action needs an explicit native workflow. Consult benchforge_isaac_sim '
-                   'action=guide for open-session recording and verify any required robot or contact operations '
-                   'in the live catalog before submitting a capture.',
-                   row.get('object_id'))
-            for index, row in enumerate(_records(program.get(field, [])))
-            if isinstance(row, dict) and row.get('action') in ('apply_force', 'robot_push', 'record_trajectory')]
+    return native_reference_issues(program, settings) + _action_issues(
+        program, _issue, 'This SceneProgram action needs an explicit native workflow. Consult benchforge_isaac_sim '
+        'action=guide for open-session recording and verify any required robot or contact operations '
+        'in the live catalog before submitting a capture.')
 
 
-# 无需编译或连接GPU即可收集采集适配器的独立限制，契约格式错误另行处理。
+def registered_mesh_emissive_issues(assets_root, asset_id, *, mapped=False):
+    """Check the same material requirement using only registered GLB metadata."""
+    from capabilities.asset_generation.asset_access import registered_asset_path
+    from capabilities.isaac_sim.mesh_materials import check_emissive_factor
+    from service_access.access_scope import current_access
+    from storage.gltf import gltf_document
+
+    try:
+        asset = registered_asset_path(Path(assets_root).parent, asset_id, 'asset.glb', access=current_access())
+    except (ValueError, FileNotFoundError, PermissionError):
+        return []  # Legacy assets and registration errors have their own validation.
+    try:
+        materials = gltf_document(asset).get('materials', [])
+    except (ValueError, OSError):
+        return []  # Mesh integrity is reported by the asset validator.
+    problems = []
+    for index, row in enumerate(materials):
+        if not isinstance(row, dict):
+            continue
+        try:
+            check_emissive_factor(row.get('emissiveFactor', [0, 0, 0]), mapped=mapped)
+        except ValueError as error:
+            problems.append((index, str(error)))
+    return problems
+
+
+# Collect independent limits of collection adapters without compilation or GPU connection; contract format errors are handled separately.
 def capture_requirement_issues(program, assets_root=None, settings=None):
     """Collect independent adapter limitations without compiling or contacting a GPU.
 
@@ -97,8 +114,9 @@ def capture_requirement_issues(program, assets_root=None, settings=None):
     named = {row['id']: (index, row) for index, row in enumerate(_records(program.get('materials')))
              if isinstance(row, dict) and isinstance(row.get('id'), str)}
     checked_materials = set()
+    checked_assets = {}
 
-    # 检查对象或部件材质中的不支持字段，并避免重复报告同一路径。
+    # Check for unsupported fields in object or part materials, avoiding duplicate reports for the same path.
     def material_fields(row, path, object_id):
         appearance = row.get('appearance')
         appearance = appearance if isinstance(appearance, dict) else {}
@@ -109,7 +127,7 @@ def capture_requirement_issues(program, assets_root=None, settings=None):
                 issues.append(_issue(location, f'A100 SceneProgram material {key} has no faithful mapping; '
                                      'inspect the live catalog', object_id))
 
-    # 检查对象自带外观和实际引用的命名材质。
+    # Check the object's inherent appearance and the named materials actually referenced.
     def used_material(row, path, object_id):
         material_fields(row, path, object_id)
         identity = row.get('material_id')
@@ -146,37 +164,41 @@ def capture_requirement_issues(program, assets_root=None, settings=None):
                 issues.append(_issue(path + '/kind', f'Native asset {kind} needs an explicit '
                     'providers.IsaacSim4A100.asset_sources binding; no proxy substitution', identity))
             continue
+        if assets_root is not None:
+            metadata = obj.get('metadata')
+            surface = metadata.get('procedural_surface_asset') if isinstance(metadata, dict) else None
+            registered = asset_id if kind == 'mesh' else surface
+            if isinstance(registered, str) and re.fullmatch(r'asset_[a-f0-9]{16}', registered):
+                if registered not in checked_assets:
+                    checked_assets[registered] = registered_mesh_emissive_issues(
+                        assets_root, registered, mapped=bool(settings and settings.get("mesh_pbr_channels")))
+                for material_index, reason in checked_assets[registered]:
+                    field = '/asset_id' if kind == 'mesh' else '/metadata/procedural_surface_asset'
+                    issues.append(_issue(path + field, f'{registered}, material {material_index}: {reason}', identity))
         used_material(obj, path, identity)
         if kind == 'composite':
             for part_index, part in enumerate(_records(obj.get('parts'))):
                 if isinstance(part, dict):
                     used_material(part, f'{path}/parts/{part_index}', identity)
-    environment = program.get('render_environment')
-    if isinstance(environment, dict):
-        if isinstance(environment.get('exposure'), (int, float)) and environment['exposure'] != 0:
-            issues.append(_issue('/render_environment/exposure',
-                'A100 scene.capture has no exposure control; do not silently discard exposure'))
     for index, light in enumerate(_records(program.get('lights'))):
         if not isinstance(light, dict) or light.get('enabled') is False:
             continue
-        path = f'/lights/{index}'
-        if light.get('kind') not in ('environment', 'area'):
-            issues.append(_issue(path + '/kind', 'A100 scene.capture supports constant environment and rectangular '
-                                 'area lights; inspect native catalog for other workflows'))
-        for key in ('environment_id', 'temperature', 'cast_shadows'):
-            if key in light:
-                issues.append(_issue(path + '/' + key,
-                                     f'A100 scene.capture has no light {key} mapping; inspect the live catalog'))
+        identity = light.get('environment_id')
+        if identity and settings is not None:
+            source = settings.get('environment_sources', {}).get(identity)
+            if not isinstance(source, str) or not Path(source).is_file():
+                issues.append(_issue(f'/lights/{index}/environment_id',
+                    'Registered environment needs a readable providers.IsaacSim4A100.environment_sources binding: ' + identity))
     return issues
 
 
-# 把全部不支持项组合为保留结构化问题的异常。
+# Combine all unsupported items into an exception preserving structured issues.
 def _require_supported(issues):
     if issues:
         raise UnsupportedScene('\n'.join(row['path'] + ': ' + row['message'] for row in issues),
                                issues=issues)
 
 
-# 在进入原生采集前统一拒绝不支持的采集声明。
+# Uniformly reject unsupported collection declarations before entering native collection.
 def validate_capture_requirements(program, assets_root, settings):
     _require_supported(capture_requirement_issues(program, assets_root, settings))

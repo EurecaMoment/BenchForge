@@ -1,9 +1,9 @@
 import {HarnessError} from '@deepseek-ai/dsh-error';
 
 export class ProductionIncompleteError extends HarnessError {
-  /** 标记生产任务连续结束但尚未完成，保留已有任务和产物供后续修复。 */
+  /** Mark production tasks as continuously ended but incomplete, retaining existing tasks and artifacts for subsequent repair. */
   constructor(message) {
-    super(message || 'BenchForge 任务尚未完成，模型连续结束且没有推进到可交付或明确受阻的状态。已保留任务和产物，请查看实际缺项后继续。',
+    super(message || 'BenchForge task is incomplete; the model terminated consecutively without progressing to a deliverable or explicitly blocked state. Task and artifacts are preserved; review actual missing items and continue.',
       'BENCHFORGE_PRODUCTION_INCOMPLETE');
   }
 }

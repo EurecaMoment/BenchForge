@@ -1,52 +1,52 @@
 ---
 name: isaac-sim
-description: 通过 BenchForge 已配置的 Isaac Sim 服务查询能力、导入资产、执行仿真、采集观测和下载真实产物。用于仿真工具调用与失败恢复，不用于服务部署或源码修改。
+description: Query capabilities, import assets, execute simulations, collect observations, and download real artifacts via the BenchForge-configured Isaac Sim service. Used for simulation tool invocation and failure recovery; not for service deployment or source code modification.
 ---
 
 # Isaac Sim
 
-使用 `benchforge_isaac_sim` 调用已配置的服务。完整 SceneProgram 生产任务优先使用 `benchforge_capture` 等生产工具；原生接口用于其在线能力查询、明确的仿真操作和作业观察。原生操作成功不能代替生产任务的场景质量验收与阶段审核。
+Use `benchforge_isaac_sim` to call configured services. For full SceneProgram production tasks, prioritize production tools like `benchforge_capture`; use native interfaces for online capability queries, explicit simulation operations, and job observation. Success of native operations does not substitute for scene quality acceptance and stage review of production tasks.
 
-本 Skill 及其 `references/` 是接口使用文档入口。不要读取 `third_party`、Git、部署目录或仿真器源码来推测功能，不启动另一个仿真进程，不更改服务配置。文档不足时查询下面的实时接口；缺少必要能力或参数合同则报告具体缺口，不猜参数反复试错。
+This Skill and its `references/` are the entry points for interface usage documentation. Do not read `third_party`, Git, deployment directories, or simulator source code to infer functionality, do not start another simulation process, and do not change service configurations. If documentation is insufficient, query the real-time interfaces below; if necessary capabilities or parameter contracts are missing, report specific gaps instead of guessing parameters and trial-and-error.
 
-## 先发现，再调用
+## Discover First, Then Call
 
-1. 调用 `benchforge_isaac_sim({"action":"guide"})`。`guide` 返回生命周期说明、在线操作摘要与产品域计数，不要求读取整套目录。
-2. 按任务选择操作，再用 `action="guide", operation="<完整能力名>"` 获取其完整范围与参数；按产品功能调用时用 `feature_id` 取得完整功能描述。需要原始列表时用 `capabilities` 或 `catalog`。
-3. 以实时返回的 `availability`、`support`、`reason`、`scope` 和 schema 为准。`AVAILABLE` 说明当前可路由/就绪；`PARTIAL` 和 `UNVERIFIED` 需核对范围；`UNAVAILABLE` 与 `UNSUPPORTED` 不能当作可用承诺。仅有 `{"type":"object"}` 的 schema 没有说明字段，不能据此推导支持或拒绝某字段。
-4. 在当前会话工作区保存输入文件，按已公开的合同提交。批量检查所需参数和能力，一次修正已知输入问题；不要为绕过质量失败而删掉用户要求。
+1. Call `benchforge_isaac_sim({"action":"guide"})`. `guide` returns lifecycle instructions, online operation summaries, and product domain counts, without requiring reading the entire directory.
+2. Select an action by task, then use `action="guide", operation="<the full capability name>"` to retrieve its complete scope and parameters; when invoking by product feature, use `feature_id` to obtain the full feature description. Use `capabilities` or `catalog` when you need the original list.
+3. Rely on the real-time returned `availability`, `support`, `reason`, `scope`, and schema. `AVAILABLE` indicates currently routable/ready; `PARTIAL` and `UNVERIFIED` require scope verification; `UNAVAILABLE` and `UNSUPPORTED` cannot be treated as availability guarantees. A schema consisting only of `{"type":"object"}` does not specify fields and cannot be used to infer support for or rejection of specific fields.
+4. Save input files in the current session workspace and submit according to the published contract. Batch-check required parameters and capabilities, fixing known input issues in one pass; do not delete user requirements to bypass quality failures.
 
-工作区与访问身份由 Host 自动绑定，模型无需传 `workspace` 或认证 token。原样保留返回的 `source_path`、`asset_id`、`relative_path`、`job_id` 和 `session_id`，不要凭记忆重写路径或标识。
+Workspace and access identities are automatically bound by the Host; the model does not need to pass `workspace` or authentication tokens. Preserve returned `source_path`, `asset_id`, `relative_path`, `job_id`, and `session_id` exactly; do not rewrite paths or identifiers from memory.
 
-SceneProgram 可以直接使用本会话上传的原生资产：对象设为 `kind="native"`，`native_asset` 填入上传返回的 `asset_id`、`relative_path`，以及来源资产的 `size`、`source_up_axis`，按需声明 `fix_base`。不要修改源码中的原生目录、部署配置或服务器全局资产目录。目录中的 `configured` 仅说明有绑定，不代表资源存在、渲染成功或机器人能运动；`unconfigured` 不能当作可直接使用。普通 `mesh_import` 接受 GLB/glTF/OBJ/PLY/STL 静态网格，不能通过转换 USD 来保证关节语义。保留机器人原生表示后，仍须用仿真器实际回执验证关节、控制和采集能力。
+To use native assets uploaded in this session, set the SceneProgram object to `kind="native"`. In `native_asset`, supply `asset_id`, `relative_path`, `size`, `source_up_axis` from the source asset. Set `fix_base` if needed. Do not modify native directories, deployment configurations, or server global asset directories in the source code. A `configured` directory binding does not establish that assets exist, render correctly or support robot motion. An `unconfigured` directory cannot be used directly. Standard `mesh_import` accepts GLB/glTF/OBJ/PLY/STL static meshes; converting USD does not guarantee joint semantics. Even after preserving the robot’s native representation, joint, control, and data acquisition capabilities must be verified via actual simulator feedback.
 
-手写 USD 几何的整物体底色使用 `color3f[] primvars:displayColor = [(r, g, b)] (interpolation = "constant")`。上传返回 `usd_display_color_scalar` 时，按提示修正工作区图层，保留原 RGB，再上传并导入修正后的资产。渲染效果以实际 `scene.capture` 图像为准。
+For the base color of entire objects in hand-written USD geometry, use `color3f[] primvars:displayColor = [(r, g, b)] (interpolation = "constant")`. If the upload returns `usd_display_color_scalar`, correct the workspace layer as prompted, preserving the original RGB, then upload and import the corrected asset. Rendering results are based on the actual `scene.capture` images.
 
-### 运动本体与官方资产
+### Motion ontology and official assets
 
-静态机器人外形使用 FastTrellis。用户要求本体移动、行走、抓取或执行关节动作时，优先选 Isaac Sim 能力目录或资产目录中明确可用的关节模型；核对来源和测量说明，并确认实际关节、驱动和控制回执。仅有机器人名称、USD 后缀或 `configured` 状态不能证明模型可控。姿态烘焙、去除关节驱动的展示模型只能用于静态外观。
+Static robot shapes use FastTrellis. When users require body movement, walking, grasping, or joint actions, prioritize joint models explicitly available in the Isaac Sim capability or asset catalog; verify sources and measurement notes, and confirm actual joints, actuators, and control receipts. A robot name, USD suffix, or `configured` status alone does not prove the model is controllable. Pose-baked or joint-stripped display models are for static appearance only.
 
-没有合适的已配置模型时，使用制造商或 NVIDIA 官方发布且许可证允许的 USD/URDF/MJCF 资产。把资产放进本会话工作区，再用 `benchforge_isaac_sim` 的 `upload` 和实时目录公开的导入操作登记；按返回的句柄提交 SceneProgram。不要把官方资产转换成静态网格，也不要猜主机路径、绕过会话上传或编辑全局目录。机器人运动须用实际模拟回执验收。
+When no suitable configured model is available, use USD/URDF/MJCF assets officially released by the manufacturer or NVIDIA with permissive licenses. Place assets in the current session workspace, then register them using the `upload` operation and the real-time directory import exposed by `benchforge_isaac_sim`; submit the SceneProgram using the returned handle. Do not convert official assets to static meshes, guess host paths, bypass session uploads, or edit global directories. Robot motion must be validated using actual simulation receipts.
 
-## 观察到完成，验证产物
+## Completion observed, verify artifacts
 
-`submit` / `invoke` 返回受理作业。保存返回的 `job.job_id` 和 `receipt_path`，对同一作业调用 `status` 或最长 60 秒的 `wait`。`QUEUED`、`RUNNING`、`accepted`、观察超时都不等于完成；等待超时不重提作业、不自动取消。
+`submit` / `invoke` returns an accepted job. Save the returned `job.job_id` and `receipt_path`, and call `status` or `wait` (max 60 seconds) for the same job. `QUEUED`, `RUNNING`, `accepted`, and observation timeouts do not indicate completion; wait timeouts do not resubmit the job or automatically cancel it.
 
-只有 `job.state="SUCCEEDED"` 才下载该作业清单中的产物。使用下载返回的 `files` / `artifacts` 检查真实内容并展示给用户；图像、深度、物理回执或轨迹是否符合要求还需独立验收。`FAILED`、`CANCELLED`、`INTERRUPTED` 要报告真实状态和原因，不能生成替代产物冒充成功。
+Only download artifacts listed in the job manifest if `job.state="SUCCEEDED"`. Use the `files` / `artifacts` returned by the download to inspect actual content and present it to the user; whether images, depth, physics receipts, or trajectories meet requirements requires independent acceptance. For `FAILED`, `CANCELLED`, or `INTERRUPTED` states, report the true status and reason; do not generate substitute artifacts to fake success.
 
-提交响应丢失时复用原 `request_id` 和完全相同的请求。参数改变必须使用新身份。`request_id` 放在工具参数顶层，不放进 `request`。停止观察不等于取消远端工作；`cancel` 是否成功以服务确认的状态为准。
+If the submission response is lost, reuse the original `request_id` and the exact same request. Parameter changes must use a new identity. Place `request_id` at the top level of tool parameters, not inside `request`. Stopping observation does not equal canceling remote work; `cancel` success is determined by the status confirmed by the service.
 
-S3 使用移动相机轨迹时，先在原会话用 `register_trajectory` 登记已有导入作业和逐帧作业。拿到 `episode.id` 后再标注、生成候选，将该值写入 `provenance.native_episode_id`。具体参数见[轨迹登记示例](references/tool-api.md)。
+When S3 uses a moving camera trajectory, first register existing import jobs and per-frame jobs in the original session using `register_trajectory`. After obtaining `episode.id`, proceed with annotation and candidate generation, writing this value to `provenance.native_episode_id`. See [Trajectory Registration Example](references/tool-api.md) for specific parameters.
 
-## 选对操作族
+## Select correct operation family
 
-能力名、提交操作名、产品功能 ID 是三种不同标识。`extension.asset.import` 对应提交中的 `asset.import`；`invoke.feature_id` 必须从目录获取，不把能力名直接填过去。
+Capability names, commit operation names, and product feature IDs are three distinct identifiers. `extension.asset.import` corresponds to `asset.import` in the commit; `invoke.feature_id` must be obtained from the catalog, do not directly fill in the capability name.
 
-同一服务可能同时提供标准场景与 `extended.` 扩展族。它们的同名后缀不代表相同参数或共享会话；`session_id` 必须回到创建它的操作族。不能把标准场景 ID 交给扩展机器人接口，或在失败后只换前缀重试。并发提交也不证明仿真器并行执行，多相机数量不证明渲染同时进行。
+The same service may provide both standard scenes and the `extended.` extension family. Identical suffixes do not imply identical parameters or shared sessions; `session_id` must return to the operation family that created it. Do not pass standard scene IDs to extended robot interfaces, or retry by only changing the prefix after failure. Concurrent submission does not prove parallel simulator execution, and multiple camera counts do not prove simultaneous rendering.
 
-## 按需读取
+## On-demand reading
 
-- 首次提交、上传/下载或恢复作业时，读取 [工具参数与完整调用示例](references/tool-api.md)。
-- 使用持久场景的导入、步进、多相机采集或处理同名扩展接口时，读取 [场景操作与会话边界](references/scene-operations.md)。
+- On first submission, upload/download, or job resumption, read [Tool Parameters and Full Call Examples](references/tool-api.md).
+- When using persistent scene import, stepping, multi-camera capture, or processing interfaces with same-name extensions, read [Scene Operations and Session Boundaries](references/scene-operations.md).
 
-这些引用随 Skill 提供；运行时仍以实时发现和真实作业结果为准。
+These references are provided with the Skill; runtime still relies on real-time discovery and actual job results.

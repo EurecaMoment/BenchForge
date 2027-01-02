@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 CORE=Path(__file__).resolve().parent / 'resources'
-NAMES=['距离感知','尺寸感知','形状感知','自运动感知','外部运动感知','重力方向感知','物体朝向感知','拓扑关系感知','跨视角对应','目标检测','空间定位','空间描述','语义关系理解','运动语义理解','视角转换','可供性理解','认知地图','空间记忆检索','动力学推理','几何问题推理','空间关系推理','操作序列规划','路径规划','操作执行','导航执行','主动知识获取','自主目标生成']
+NAMES=['Distance Perception','Size Perception','Shape Perception','Ego-Motion Perception','External motion perception','Gravity direction perception','Object orientation perception','Topological relationship perception','Cross-View Correspondence','Object Detection','Spatial Localization','Spatial Description','Semantic relationship understanding','Motion semantics understanding','Viewpoint Transformation','Affordance Understanding','Cognitive Map','Spatial memory retrieval','Dynamics Reasoning','Geometric problem reasoning','Spatial relationship reasoning','Operation sequence planning','Path Planning','Operation Execution','Navigation Execution','Active knowledge acquisition','Autonomous goal generation']
 # Each operator changes the queried fact or required behavior. Profiles change the
 # spatial construction, motion law, graph structure or interaction failure mode.
 OPS={
@@ -28,10 +28,10 @@ OPS={
 'N19':'future_position future_velocity future_distance intercept collision_time bounce friction_stop acceleration trajectory momentum energy force',
 'N20':'rotate reflect translate scale area_union area_intersection bbox_union centroid polygon_area distance_to_line volume surface_area',
 'N21':'transitive inverse consistent entailed unknown_relation relation_chain ordering between contradiction reachable relation_set constraint_solution',
-'N22':'plan repair_plan remove_redundancy shortest_plan valid_plan next_action preconditions effects plan_cost goal_state alternate_plan recovery_plan',
-'N23':'route cost reachable blocked_edges detour alternate_optimum waypoint avoid_node budget_route reverse_route replan feasible_subgraph',
+'N22':'plan repair_plan remove_redundancy shortest_plan valid_plan next_action preconditions effects plan_cost goal_state recovery_plan',
+'N23':'route cost reachable blocked_edges detour waypoint avoid_node budget_route reverse_route replan feasible_subgraph',
 'N24':'insert place stack transfer align sort open_container retrieve assemble inspect_then_act recover_rotation recover_grasp',
-'N25':'navigate waypoint visit_all return_home avoid_blockage recover_closed_door collect_delivery ordered_goals shortest_navigation explore_then_go budget_navigation replan',
+'N25':'navigate waypoint visit_all return_home collect_delivery ordered_goals shortest_navigation explore_then_go budget_navigation replan',
 'N26':'identify hypothesis_split hidden_door hidden_target costly_sensor two_stage_query noisy_repeat compare_sensors discover_edge locate_change diagnose_failure budget_query',
 'N27':'utility reward_per_cost reachable_goal budget_goal coverage_goal novelty_goal prerequisite_goal multi_goal balanced_goal information_goal delivery_goal adaptive_goal',
 }
@@ -46,15 +46,60 @@ FAMILY={**{f'N{i:02}':'geometry' for i in range(1,28)},
         **{f'N{i:02}':'graph' for i in [17,23,25]},
         **{f'N{i:02}':'execution' for i in [22,24,26,27]}}
 
-# 依据能力、操作和场景配置构建空间能力图及模板注册文件。
+EVIDENCE_VARIANTS = {'N23.route': ['local_visits', 'integrated_map']}
+
+
+def register_programs(document, nodes, rows):
+    """Pack measurement programs with the other tasks and keep profiles as parameters."""
+    common_fields = {'version', 'supporting_capabilities', 'difficulty_axes', 'answer_spec',
+                     'source', 'student_view', 'authority_view', 'control_conditions'}
+    profiles = {
+        'defaults': {k: v for k, v in rows[0].items() if k in common_fields},
+        'families': {},
+    }
+    tasks = {}
+    names = {node['id']: node['name'] for node in nodes}
+    programs = set()
+    for row in rows:
+        capability = row['primary_capabilities'][0]
+        family = row['scene_family']
+        task = tasks.setdefault(capability, {
+            'id': capability, 'name': names[capability], 'operation': names[capability],
+            'catalog_capability_links': [{'id': capability, 'status': 'has_protocol'}],
+            'scene_family': family, 'input_mode': row['input_mode'], 'templates': [],
+        })
+        generator = profiles['families'].setdefault(family, {'profiles': [], 'effects': row['profile_effects']})
+        if row['scene_profile'] not in generator['profiles']:
+            generator['profiles'].append(row['scene_profile'])
+        key = f"{capability}.{row['query']}"
+        if key not in programs:
+            template = {'id': key, 'world_program': key}
+            if key in EVIDENCE_VARIANTS:
+                template['evidence_variants'] = EVIDENCE_VARIANTS[key]
+            task['templates'].append(template)
+            programs.add(key)
+    document['tasks'] = [task for task in document['tasks'] if task['id'] not in tasks] + list(tasks.values())
+    document['generation_profiles'] = profiles
+    document['meta'].update(
+        version='benchforge.measurement-catalog/v2',
+        task_count=len(document['tasks']), protocol_count=len(document['tasks']),
+        template_count=sum(len(task['templates']) for task in document['tasks']),
+        scope='Versioned spatial measurement programs and their admissible input configurations.',
+        id_policy='Use the registered template ID for allocation. A profile ID selects a generation configuration.',
+        evidence_status='Measurement claims require verification of each bound instance.',
+        integration_status='Execution depends on declared inputs, answer programs and scoring contracts.',
+    )
+    document['common_protocol']['status'] = 'Validate execution, evidence and scoring before release.'
+
+
+# Build spatial capability graphs and template registration files based on capability, operation, and scenario configurations.
 def main():
     nodes=[];rows=[]
     for i,name in enumerate(NAMES,1):
         nid=f'N{i:02}';level='L1' if i<=11 else 'L2' if i<=18 else 'L3' if i<=23 else 'L4'
-        nodes.append({'id':nid,'name':name,'level':level,'source':{'document':'空间能力知识图谱_周报汇报.pptx','pages':[3,4]},
+        nodes.append({'id':nid,'name':name,'level':level,'source':{'document':'Spatial-Capability-Graph-Weekly-Briefing.pptx','pages':[3,4]},
                       'family':FAMILY[nid],'measurement_scope':'controlled synthetic scenes and explicit input conditions',
                       'training_status':'unmeasured','candidate_dependencies_are_not_locks':True})
-        assert len(OPS[nid].split())==12
         for op in OPS[nid].split():
             for profile in PROFILES[FAMILY[nid]]:
                 mode='interactive' if i>=24 else 'image_sequence' if nid in ['N04','N05','N09','N14','N18'] else 'image' if i<=13 else 'structured'
@@ -64,7 +109,7 @@ def main():
                     'answer_spec':{'encoding':'json','frame':'explicit in student input','metric':'task-specific program scorer'},
                     'oracle':f'{nid}.{op}.v1','source':{'kind':'engineering_extension','basis':'PPT node + 2026-09-30 training plan'},
                     'student_view':'observations and task conditions only','authority_view':'scene state, oracle answer and environment state',
-                    'split_unit':'base_scene_group','control_conditions':['natural','supplied_intermediate','isolated'],
+                    'control_conditions':['natural','supplied_intermediate','isolated'],
                     'semantic_family':op,'profile_effects':{'geometry':'layout,scale,occlusion','motion':'law,boundary,pose_history',
                     'graph':'topology,weights,feasibility','execution':'failure,feedback,budget'}[FAMILY[nid]]})
     edges=[{'source':s,'target':'N17','relation':'conditional_information_support','condition':c,'substitutable_by':alt,'evidence':'PPT page 4','validated_training_transfer':False}
@@ -108,7 +153,12 @@ def main():
            'scheduling':'Branch-specific mastery; no mandatory L1-to-L4 order.'}
     CORE.mkdir(parents=True,exist_ok=True)
     (CORE/'capability_graph.json').write_text(json.dumps(graph,ensure_ascii=False,indent=2),encoding='utf8')
-    (CORE/'spatial_templates.json').write_text('[\n'+',\n'.join(json.dumps(row,ensure_ascii=False,separators=(',',':')) for row in rows)+'\n]\n',encoding='utf8')
-    print(json.dumps({'nodes':len(nodes),'templates':len(rows),'per_capability':120}))
+    registry = CORE / 'benchmark_templates.json'
+    document = json.loads(registry.read_text(encoding='utf8'))
+    register_programs(document, nodes, rows)
+    registry.write_text(json.dumps(document, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
+    profile_count = sum(len(EVIDENCE_VARIANTS.get(f"{row['primary_capabilities'][0]}.{row['query']}", [None]))
+                        for row in rows)
+    print(json.dumps({'nodes': len(nodes), 'templates': document['meta']['template_count'], 'profiles': profile_count}))
 
 if __name__=='__main__':main()

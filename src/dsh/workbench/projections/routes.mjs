@@ -1,8 +1,8 @@
 import {ApiError} from '../../host/session_scope.mjs';
 
-/** 组合工作台只读路由，复用发现、进度、运行和数据集读取实现。 */
-export function createWorkbenchReadRoutes({discover, productionProgress, readRun, sceneArtifacts, sceneMedia, readDataset, readMedia}) {
-  return /** 根据视图选择对应读取器，并传入统一工作区、会话范围和取消信号。 */ async function dispatch({view, request, url, roots, limits, scoped, scope, sessions}) {
+/** Compose workbench read-only routes, reusing discovery, progress, run, and dataset reading implementations. */
+export function createWorkbenchReadRoutes({discover, productionProgress, readRun, sceneArtifacts, sceneMedia, readDataset, readQuestionAnswer, readMedia}) {
+  return /** Select the corresponding reader based on the view, passing the unified workspace, session scope, and cancellation signal. */ async function dispatch({view, request, url, roots, limits, scoped, scope, sessions}) {
     if (view === 'summary') return discover(roots, limits, request.signal, scope);
     if (view === 'progress') return productionProgress(roots, scoped, url, request.signal);
     if (view === 'run') return readRun(url.searchParams.get('run'), roots, limits, request.signal, scope);
@@ -23,6 +23,7 @@ export function createWorkbenchReadRoutes({discover, productionProgress, readRun
     if (view === 'stage_artifacts') return sceneArtifacts(scoped, roots, url, request.signal);
     if (view === 'stage_media') return sceneMedia(scoped, roots, url, request);
     if (view === 'dataset') return readDataset(url, roots, request.signal, sessions);
+    if (view === 'question_answer') return readQuestionAnswer(url, roots, request.signal, sessions, limits);
     if (view === 'media') return readMedia(url, roots, request.signal, sessions);
     throw new ApiError('Unsupported workbench view');
   };

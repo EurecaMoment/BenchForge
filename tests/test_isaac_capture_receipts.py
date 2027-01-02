@@ -70,6 +70,43 @@ class CaptureReceiptTests(unittest.TestCase):
               patch.object(receipts, 'accepted_scenes', return_value={'scenes': [{'capture_token': 'token'}]})):
             return execute(request, self.directory, {}, capture_store=lambda: self.store)
 
+    def test_open_scene_uses_the_accepted_export_and_reuses_its_native_import(self):
+        asset = {'asset_id': 'granted', 'relative_path': 'scene.usdz'}
+        job = Mock(job_id='import-job')
+        self.client.upload.return_value = asset
+        from capabilities.isaac_sim.grpc import native_pb2
+        self.client.call.return_value = native_pb2.Capabilities()
+
+        @contextmanager
+        def private_outputs(destination, config, *, kind):
+            folder = self.store.root / 'requests' / destination.name
+            folder.mkdir(parents=True, exist_ok=True)
+            yield folder
+
+        with (patch.object(receipts, 'accepted_scenes', return_value={'scenes': [{'capture_token': 'token'}]}),
+              patch('capabilities.isaac_sim.tool_api.persistent_outputs', side_effect=private_outputs),
+              patch('capabilities.isaac_sim.tool_api.NativeJobs') as owners,
+              patch('capabilities.isaac_sim.tool_api.DurableTasks') as tasks,
+              patch('capabilities.isaac_sim.tool_api.document', return_value={'job_id': 'import-job'}),
+              patch('capabilities.scene_library.trajectory_lineage.remember_upload')):
+            tasks.return_value.submit.return_value = job
+            context = {'session_id': 'session', 'call_id': 'call'}
+            args = {'action': 'invoke', 'feature_id': 'benchforge.open_scene', 'request': self.source,
+                    '_dsh_context': context}
+            for _ in range(2):
+                result = execute(args, self.directory, {}, capture_store=lambda: self.store)
+                self.assertEqual(result['action'], 'open_scene')
+                self.assertEqual(result['job']['job_id'], 'import-job')
+            self.client.upload.assert_called_once_with(self.package, relative_path='scene.usdz', sha256=self.digest)
+            passed = tasks.return_value.submit.call_args.args[1]
+            self.assertEqual(passed, {'extension': {'operation': 'asset.import', 'arguments': {
+                'source': asset, 'path': '/World/Scene',
+            }}})
+            owners.return_value.remember.assert_called_with(self.client.endpoint, job, 'session')
+            with self.assertRaisesRegex(PermissionError, 'another conversation'):
+                execute({**args, 'request': {'task_id': 'sf_other.scene0', 'revision': 0}},
+                        self.directory, {}, capture_store=lambda: self.store)
+
     @unittest.skipUnless(importlib.util.find_spec('pxr'), 'USD parser is not installed')
     def test_accepted_copy_uploads_verbatim_with_existing_manifest_digest(self):
         def send(path, *, asset_id, relative_path, sha256):

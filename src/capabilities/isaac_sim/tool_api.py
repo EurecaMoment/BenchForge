@@ -4,8 +4,11 @@ import hashlib
 import json
 import re
 
+import grpc
+
 from capabilities.isaac_sim.grpc import native_pb2 as pb
 from capabilities.isaac_sim.grpc.tasks import DurableTasks
+from capabilities.isaac_sim.grpc.receipts import job_summary
 from capabilities.isaac_sim.grpc.transport import A100Client, RemoteJobFailed, document
 from capabilities.isaac_sim.guide import usage
 from storage.files import safe_path, write_json
@@ -14,7 +17,18 @@ from capabilities.isaac_sim.resource_access import NativeResources
 from storage.operation_outputs import operation_workspace, persistent_outputs, logical_path
 
 
-# 仅在会话所有权、冻结请求及远程身份完全匹配后复用旧版任务回执。
+def _feature_correction(feature, catalog):
+    from difflib import get_close_matches
+
+    ids = [row['id'] for domain in catalog.get('domains', ()) for row in domain.get('features', ())]
+    matches = get_close_matches(feature, ids, n=5, cutoff=0.35)
+    hint = ' Related live IDs: ' + ', '.join(matches) + '.' if matches else ''
+    return ('Isaac Sim rejected this invocation as unsupported.' + hint +
+            ' Use action=catalog to select a supported ID and action=guide with feature_id to check its schema. '
+            'Use a new request_id when changing the request.')
+
+
+# Reuse legacy task receipts only after full matching of session ownership, freeze requests, and remote identities.
 def _legacy_submission(workspace, key, payload, feature, client, owners, session):
     """Reuse a pre-ownership receipt only after its session has been verified."""
     identity = hashlib.sha256(key.encode()).hexdigest()
@@ -38,12 +52,19 @@ def _legacy_submission(workspace, key, payload, feature, client, owners, session
     return job, receipt
 
 
-# 提供原生目录、上传与任务操作入口，按会话验证资源及任务所有权并保留可恢复回执。
+# Provide native entries for directories, uploads, and task operations; validate resource and task ownership per session and retain recoverable receipts.
 def execute(args, directory, config, *, capture_store=None):
     """Expose the actual catalog and messages, without deployment-specific plugins."""
     directory = Path(directory)
     workspace = operation_workspace(directory)
     action = args.get('action', 'capabilities')
+    feature = args.get('feature_id')
+    if action == 'invoke' and (not isinstance(feature, str) or not feature.strip()):
+        raise ValueError(
+            'action=invoke needs a feature_id from the live catalog. For a raw native extension operation, '
+            'use action=submit with request.extension containing operation and arguments.'
+        )
+    compact = args.get('compact') is True
     client = A100Client(config)
     resources = NativeResources(client.endpoint)
     session = (args.get('_dsh_context') or {}).get('session_id') or 'local-cli'
@@ -60,10 +81,15 @@ def execute(args, directory, config, *, capture_store=None):
                 result['assets'] = [asset for asset in result.get('assets', []) if resources.owns('asset', asset['asset_id'])]
             write_json(directory / f'{action}.json', result)
             if action == 'catalog' and args.get('feature_id'):
+                workspace_feature = usage({}, {})['workspace_operations'].get(args['feature_id'])
+                if workspace_feature:
+                    return {'action': action, 'result': {'api_version': result['api_version'],
+                            'features': [{'id': args['feature_id'], **workspace_feature}]},
+                            'receipt_path': str(directory / 'catalog.json')}
                 rows = [feature for domain in result['domains'] for feature in domain['features']
                         if feature['id'] == args['feature_id']]
                 if not rows:
-                    raise ValueError('Feature is absent from the live Isaac Sim catalog')
+                    raise ValueError(_feature_correction(feature, result))
                 result = {'api_version': result['api_version'], 'features': rows}
             return {'action': action, 'result': result, 'receipt_path': str(directory / f'{action}.json')}
         if action == 'upload':
@@ -100,7 +126,14 @@ def execute(args, directory, config, *, capture_store=None):
                 remember_upload(resources, asset)
             return {'action': action, 'asset': asset,
                     **({'warnings': warnings} if warnings else {})}
-        if action in ('submit', 'invoke'):
+        opens_scene = action == 'open_scene' or (
+            action == 'invoke' and feature == 'benchforge.open_scene'
+        )
+        if opens_scene or action in ('submit', 'invoke'):
+            if opens_scene:
+                if resources.access is None:
+                    raise PermissionError('Opening an accepted scene requires the original conversation scope')
+                action = 'open_scene'
             owners = NativeJobs(workspace)
             key = args.get('request_id')
             context = args.get('_dsh_context') or {}
@@ -109,12 +142,20 @@ def execute(args, directory, config, *, capture_store=None):
                     raise ValueError('Supply a stable request_id for calls outside DSH')
                 key = context['session_id'] + ':' + context['call_id']
             payload = args.get('request', {})
+            placement = None
+            if opens_scene and 'placement' in payload:
+                placement = payload['placement']
+                if placement not in ('sensor_history', 'retained_interaction', 'retained_control'):
+                    raise ValueError('Unsupported open-scene capability placement')
+                payload = {key: value for key, value in payload.items() if key != 'placement'}
             if action == 'invoke':
-                payload = {'feature_id': args['feature_id'], 'arguments': payload}
+                payload = {'feature_id': feature, 'arguments': payload}
             if 'request_id' in payload:
                 raise ValueError('request_id belongs at the tool request root')
-            resources.check(payload, feature=action == 'invoke')
-            previous = _legacy_submission(workspace, key, payload, action == 'invoke', client, owners, session)
+            if not opens_scene:
+                resources.check(payload, feature=action == 'invoke')
+            previous = (None if opens_scene else
+                        _legacy_submission(workspace, key, payload, action == 'invoke', client, owners, session))
             if previous:
                 job, receipt = previous
                 return {'action': action, 'job': document(job), 'receipt_path': str(receipt),
@@ -122,14 +163,39 @@ def execute(args, directory, config, *, capture_store=None):
             identity = hashlib.sha256((session + '\0' + key).encode()).hexdigest()
             receipt_root = workspace / '.benchforge' / 'isaac_sim' / identity
             with persistent_outputs(receipt_root, config, kind='native-requests') as private:
+                if opens_scene:
+                    from capabilities.isaac_sim.capture_receipts import accepted_package
+                    from capabilities.scene_library.trajectory_lineage import remember_upload
+
+                    package, digest = accepted_package(payload, capture_store, client.endpoint)
+                    upload_receipt = private / 'accepted_scene_upload.json'
+                    source = {**payload, 'sha256': digest,
+                              **({'placement': placement} if placement is not None else {})}
+                    if upload_receipt.is_file():
+                        saved = json.loads(upload_receipt.read_bytes())
+                        if saved['source'] != source:
+                            raise ValueError('Accepted scene changed; use a new request_id')
+                        asset = saved['asset']
+                    else:
+                        from capabilities.isaac_sim.accepted_scene_upload import upload_scene_package
+                        asset = upload_scene_package(client, resources, package, digest)
+                        write_json(upload_receipt, {'source': source, 'asset': asset})
+                    resources.remember('asset', asset['asset_id'], origin='accepted_scene')
+                    remember_upload(resources, asset)
+                    payload = {'extension': {'operation': 'asset.import', 'arguments': {
+                        'source': {key: asset[key] for key in ('asset_id', 'relative_path')},
+                        'path': '/World/Scene',
+                    }}}
+                    resources.check(payload)
                 # The directory may change across deployments; native identity
                 # remains derived from the stable workspace/session/key.
                 requests = DurableTasks(client, private.parent,
                                         str(workspace.resolve()) + '\0' + session)
-                job = requests.submit(identity, payload, feature=action == 'invoke')
+                job = requests.submit(identity, payload, feature=action == 'invoke',
+                                      **({'placement': placement} if placement is not None else {}))
                 owners.remember(client.endpoint, job, session)
                 resources.observe(document(job))
-                return {'action': action, 'job': document(job),
+                return {'action': action, 'job': job_summary(document(job)) if compact else document(job),
                         'receipt_path': str(logical_path(requests.directory / identity / 'receipt.json')),
                         'next_action': 'wait', 'accepted_is_complete': False}
         if action in ('status', 'wait', 'cancel', 'download'):
@@ -148,7 +214,15 @@ def execute(args, directory, config, *, capture_store=None):
             observed = client.get(job_id)
             if observed.request_id != request_id:
                 raise PermissionError('Native job request identity changed')
-            job = client.cancel(job_id) if action == 'cancel' else observed
+            job = observed
+            if action == 'cancel':
+                try:
+                    job = client.cancel(job_id)
+                except grpc.RpcError as error:
+                    if error.code() != grpc.StatusCode.FAILED_PRECONDITION:
+                        raise
+                    # The job can leave the queue between get and cancel.
+                    job = client.get(job_id)
             if action == 'wait':
                 timeout = args.get('timeout_seconds', 30)
                 if type(timeout) not in (int, float) or not 0 < timeout <= 60:
@@ -161,6 +235,14 @@ def execute(args, directory, config, *, capture_store=None):
                 raise PermissionError('Native job request identity changed')
             result = {'action': action, 'job': document(job)}
             resources.observe(result['job'])
+            if action == 'cancel':
+                result['cancelled'] = job.state == pb.CANCELLED
+            if job.state in (pb.RUNNING, pb.QUEUED) and action != 'download':
+                result.update(next_action='wait', accepted_is_complete=False,
+                              wait_request={'action': 'wait', 'job_id': job_id, 'timeout_seconds': 60},
+                              recovery_hint='This Isaac job is still active. A wait timeout ends only the '
+                                            'observation. Use the same job_id with benchforge_isaac_sim. '
+                                            'A single view may take multiple waits. Avoid resubmitting the same capture.')
             if (action in ('status', 'wait') and job.state == pb.FAILED
                     and job.operation == 'extension.extended.scene.capture'
                     and job.failure.message == 'a perspective USD camera is required'):
@@ -191,7 +273,17 @@ def execute(args, directory, config, *, capture_store=None):
                                        for item in result['files']]
             write_json(directory / 'job.json', result['job'])
             result['receipt_path'] = str(directory / 'job.json')
+            if compact:
+                result['job'] = job_summary(result['job'])
             return result
         raise ValueError('Unknown Isaac Sim action')
+    except grpc.RpcError as error:
+        if action != 'invoke' or error.code() != grpc.StatusCode.UNIMPLEMENTED:
+            raise
+        try:
+            catalog = document(client.call('GetApiCatalog', timeout=5))
+        except grpc.RpcError:
+            catalog = {}
+        raise ValueError(_feature_correction(feature, catalog)) from error
     finally:
         client.close()

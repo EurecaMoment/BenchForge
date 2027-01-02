@@ -1,17 +1,35 @@
 """Resolve explicit pipeline input and prior-step references."""
 
+
+def binding_roots(value):
+    """Return referenced step names in their first-occurrence order."""
+    if isinstance(value, str) and value.startswith('$'):
+        root = value[1:].split('.', 1)[0]
+        return [root] if root else []
+    if isinstance(value, dict):
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        return []
+    return list(dict.fromkeys(root for child in children for root in binding_roots(child)))
+
+
 class MissingBinding(ValueError):
     pass
 
-# 递归解析以美元符号开头的环境绑定引用，支持数组索引并明确报告缺失绑定。
+# Recursively resolve environment binding references starting with a dollar sign, supporting array indices and explicitly reporting missing bindings.
 def bind(value, environment):
     if isinstance(value, str) and value.startswith('$'):
         current = environment
         for key in value[1:].split('.'):
             if isinstance(current, list):
-                current = current[int(key)]
+                try:
+                    current = current[int(key)]
+                except (ValueError, IndexError):
+                    raise MissingBinding(value) from None
                 continue
-            if key not in current:
+            if not isinstance(current, dict) or key not in current:
                 raise MissingBinding(value)
             current = current[key]
         return current
@@ -23,7 +41,7 @@ def bind(value, environment):
             try:
                 result[key] = bind(child, environment)
             except MissingBinding:
-                if key not in ('evidence', 'capture_options', 'preserve_source_splits'):
+                if key not in ('evidence', 'capture_options'):
                     raise
         return result
     return value

@@ -2,11 +2,11 @@ import {canStartProduction} from './production-permissions.js';
 
 export const PRODUCTION_SOURCE = 'benchforge-production';
 
-/** 注册与原生输入框集成的生产配置来源，负责配置块更新、验证和发送时序列化。 */
+/** Register production configuration sources integrated with native input boxes, responsible for configuration block updates, validation, and serialization upon sending. */
 export function createProductionInput({ctx, requestWorkbench, productionRequest, productionContext, t}) {
-  /** 取得指定会话绑定的原生输入控制器。 */
+  /** Obtain native input controller bound to the specified session. */
   const inputFor = (sessionId) => ctx.conversation.input.for(ctx.sessions.binding(sessionId).ctx);
-  /** 只在输入框空闲且配置块位置正确时插入、替换或移除当前生产设置。 */
+  /** Insert, replace, or remove current production settings only when the input box is idle and the configuration block is correctly positioned. */
   const configureProduction = (sessionId, demand, enabled) => {
     const input = inputFor(sessionId);
     const state = input.state.getSnapshot();
@@ -28,14 +28,14 @@ export function createProductionInput({ctx, requestWorkbench, productionRequest,
   };
   const source = {
     trigger: '@', name: PRODUCTION_SOURCE, showGroupTitle: false,
-    /** 生产配置仅由显式界面插入，因此不提供自动补全候选。 */
+    /** Production configuration is inserted only via explicit interfaces, so no auto-completion candidates are provided. */
     candidates: async () => [],
-    /** 保留输入来源的选择接口；生产配置由专门设置界面处理。 */
+    /** Retain the input source selection interface; production configuration is handled by a dedicated settings UI. */
     onPick: () => undefined,
     codec: {
-      /** 提供复制配置块时使用的简短本地化占位文本。 */
+      /** Provide short localized placeholder text used when copying configuration blocks. */
       clipboardText: () => '[' + t('productionSettings') + ']',
-      /** 验证配置块版本和字段，读取当前场景约束后生成真正发送的生产指令与上下文。 */
+      /** Validate configuration block versions and fields, read current scenario constraints, and generate production instructions and context for actual dispatch. */
       serialize: async (ref, signal) => {
         let value;
         try {value = JSON.parse(ref);} catch {throw new Error(t('productionConfigInvalid'));}
@@ -83,7 +83,7 @@ export function createProductionInput({ctx, requestWorkbench, productionRequest,
             const result = await binding.session.cancel();
             if (!result.ok) throw new Error(result.error.message);
           }
-          prefix = '阶段等待中的用户指令已保存。先读取 stage_review(action=status)，应用以下要求后再处理后续阶段；不要绕过等待关口。\n' + prefix;
+          prefix = 'User instructions during stage waiting have been saved. First read stage_review(action=status), apply the following requirements, then process subsequent stages; do not bypass waiting gates.\n' + prefix;
         }
         signal.throwIfAborted();
         return prefix + '\n\n';

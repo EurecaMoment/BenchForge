@@ -1,47 +1,53 @@
 ---
 name: fast-qwen
-description: 使用已配置的 FastQwen 对话或标注模型，了解 BenchForge 模型查询、推理输入、输出和预测边界；不用于启动或修改模型服务。
+description: Use the configured FastQwen dialogue or annotation model to understand BenchForge model queries, inference inputs, outputs, and prediction boundaries; not for starting or modifying model services.
 ---
 
 # FastQwen
 
-FastQwen 可以作为 DSH 对话模型，也可以提供 BenchForge 的标注模型角色。
-当前对话由 DSH 的模型路由调用；不要为了继续对话再调用一次标注模型。
-标注角色可能覆盖成其他模型，不能仅凭本 Skill 的名称声称某次推理由 Qwen 完成。
+FastQwen can serve as a DSH dialogue model and also provide the annotation model role for BenchForge.
+The current conversation is invoked by DSH model routing; do not invoke the annotation model again to continue the conversation.
+Annotated roles may be overridden by other models; do not claim that a specific inference was completed by Qwen based solely on this Skill's name.
 
-## 工具与能力
+## Tools and capabilities
 
-模型工具存在时，使用 `benchforge_model_infer`。它调用部署已选择的
-`roles.annotation` 路由，不接收任意服务器地址、凭证或模型切换参数。
-工具未注册或角色未配置时报告缺口，不读取 `third_party`、配置文件或凭证。
+If model tools are available, use `benchforge_model_infer`. In DSH, use the primary model and inference tier selected in the current session.
+Independent CLI calls use `roles.annotation` from the deployment configuration. Tools do not accept arbitrary server addresses, credentials, or model switching parameters.
+Report gaps if tools are unregistered or the current model is unconfigured; do not read `third_party`, configuration files, or credentials.
 
-| 参数 | 含义 |
+| Parameter | Meaning |
 | --- | --- |
-| `workspace` | 当前 DSH 会话绑定的工作区，由宿主校验。 |
-| `action` | `models` 查询配置端点的模型列表；`infer` 请求推理。 |
-| `payload` | `infer` 的 OpenAI Chat Completions 请求内容，包括 `messages`；实际 model 由部署覆盖。 |
-| `timeout_seconds` | HTTP 请求等待时间，默认 300 秒；不是输出 token 数量或上下文大小。 |
+| `workspace` | The workspace bound to the current DSH session, validated by the host. |
+| `action` | `models` queries the configuration endpoint for the model list; `infer` requests inference. |
+| `payload` | The OpenAI Chat Completions request content for `infer`, including `messages`. Tools send text and images according to the current model's interface. |
+| `timeout_seconds` | HTTP request wait time, default 300 seconds; not the number of output tokens or context size. |
 
 ```json
-{"workspace":"<当前会话工作区>","action":"models"}
+{"workspace":"<current session workspace>","action":"models"}
 ```
 
 ```json
-{"workspace":"<当前会话工作区>","action":"infer","payload":{"messages":[{"role":"user","content":"根据以下已提供的观测记录提出语义标注建议，并列出不确定项：<实际记录>"}]}}
+{"workspace":"<current session workspace>","action":"infer","payload":{"messages":[{"role":"user","content":"Based on the following provided observation records, propose semantic annotation suggestions and list uncertain items: <actual records>"}]}}
 ```
 
-多模态输入使用模型实际支持的消息格式。普通服务器文件路径不自动转换成图像；
-只能提供获准图像的有效内容引用。`models` 列表不保证视觉、最长上下文或某个推理档位可用。
-使用已配置的默认推理强度，不猜测或降低档位，不用缩减用户要求绕过输入错误。
-此适配器读取完整 JSON 响应，不使用 `stream:true`。
+Multimodal inputs use the message format actually supported by the model. Standard server file paths are not automatically converted to images;
+Only provide valid content references for approved images. The `models` list does not guarantee vision, maximum context length, or availability of specific reasoning tiers.
+Use the configured default inference intensity; do not guess or lower tiers, and do not reduce user requirements to bypass input errors.
+This adapter reads the complete JSON response and does not use `stream:true`.
 
-## 结果与失败
+## Initial and refined versions of the reference image scene
 
-调用同步返回 `service_result`，并包含 `evidence_kind: "model_prediction"`、
-`gt_written: false`，外围工具还返回工作区内的操作回执。保存实际响应与输入来源；
-响应中的 model、usage 和 finish_reason 只有存在时才报告，不补造计数。
+Read the user’s original image or generate a FLUX reference from the reviewed S1 design. Qwen uses standard mode to freely build a complete PBR environment in Three.js, autonomously deciding geometry, textures, lighting, and camera. Use the Three.js preview and reference images in benchforge_task_code to compare and centrally fix visible defects. When asset lookup or refinement is needed, first describe object position, contour, scale, openings, and materials based on the reference image, then call SAM3, DA3, asset library, or TRELLIS as needed.
 
-预测只能辅助标注和修复，不能改写仿真真值或代替场景验收。先汇总同一批已知问题再请求，
-避免逐对象重复试错；输出被截断时保留已完成结果，再按独立任务续做。
-参数或图像格式错误先核对响应和实际工具合同；连接错误交维护者，禁止自行检查源码、
-启动服务或修改路由。超时不证明服务没有执行，重试前记录重复推理的可能性。
+Publish stable object IDs, meshes, and cameras after scene finalization. Existing formal collection verifies actual coverage, physical state, and scene products using the same original design and version. Model predictions only assist in construction and refinement.
+
+## Results and failures
+
+The synchronous call returns `service_result`, including `evidence_kind: "model_prediction"`,
+`gt_written: false`, peripheral tools also return operation receipts within the workspace. Save actual responses and input sources;
+Report model, usage, and finish_reason in the response only if present; do not fabricate counts.
+
+Predictions can only assist in annotation and repair, not rewrite simulation ground truth or replace scene acceptance. Summarize known issues in the same batch before requesting,
+Avoid repeated trial-and-error per object; preserve completed results if output is truncated, then continue with independent tasks.
+For parameter or image format errors, first check responses and actual tool contracts; connection errors are for maintainers, do not inspect source code yourself,
+Start services or modify routing. Timeouts do not prove the service did not execute; record the possibility of duplicate inference before retrying.

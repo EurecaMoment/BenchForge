@@ -31,3 +31,9 @@
 	path = third_party/deepseek-harness4BenchForge
 	url = https://github.com/EurecaMoment/deepseek-harness4BenchForge.git
 	shallow = true
+
+[submodule "third_party/vllm4tianshu"]
+	path = third_party/vllm4tianshu
+	url = https://github.com/EurecaMoment/vllm4tianshu.git
+	branch = qwen4-35b-a3b
+	shallow = true

@@ -1,40 +1,51 @@
 """Geometric oracle programs. Prompts never contain their queried answer."""
 import math
+import random
 from itertools import combinations
 from capabilities.dataset_authoring.spatial.scenes import bbox
 from capabilities.dataset_authoring.spatial.scenes import rotate
 
 
-# 计算两个点之间的欧氏距离。
+# Calculate the Euclidean distance between two points.
 def distance(a,b):return math.dist(a,b)
-# 由对象的二维尺寸计算矩形面积。
+# Calculate the rectangular area from an object's 2D dimensions.
 def area(o):return math.prod(o['size'])
-# 读取对象声明的中心坐标。
+# Read the center coordinates from the object declaration.
 def center(o):return o['position']
 
 
-# 计算两个对象轴对齐边界框的相交面积。
+# Calculate intersection area of axis-aligned bounding boxes of two objects.
 def intersection(a,b):
-    a,b=bbox(a),bbox(b)
-    return max(0,min(a[2],b[2])-max(a[0],b[0]))*max(0,min(a[3],b[3])-max(a[1],b[1]))
+    # Use the same endpoint precision as the topological contact test.
+    if relation(a, b) in ('touch', 'disjoint'):
+        return 0.0
+    x, y = bbox(a), bbox(b)
+    return math.prod(min(x[i+2], y[i+2]) - max(x[i], y[i]) for i in (0, 1))
 
 
-# 按包含、相交、接触和分离的优先级判定二维拓扑关系。
+# Determine 2D topological relationships based on priority: contains, intersects, touches, and disjoint.
 def relation(a,b):
     x,y=bbox(a),bbox(b)
-    if all([x[0]>=y[0],x[1]>=y[1],x[2]<=y[2],x[3]<=y[3]]):return 'inside'
-    if all([y[0]>=x[0],y[1]>=x[1],y[2]<=x[2],y[3]<=x[3]]):return 'contains'
-    if intersection(a,b)>1e-8:return 'overlap'
-    if max(x[0],y[0])<=min(x[2],y[2])+1e-8 and max(x[1],y[1])<=min(x[3],y[3])+1e-8:return 'touch'
+    # Bound accumulated endpoint rounding in each axis, relative to its scale.
+    tolerance = [4 * max(math.ulp(v) for v in (x[i], x[i+2], y[i], y[i+2])) for i in range(2)]
+    if all(x[i] >= y[i]-tolerance[i] and x[i+2] <= y[i+2]+tolerance[i] for i in range(2)):
+        return 'inside'
+    if all(y[i] >= x[i]-tolerance[i] and y[i+2] <= x[i+2]+tolerance[i] for i in range(2)):
+        return 'contains'
+    overlaps = [min(x[i+2],y[i+2])-max(x[i],y[i]) for i in range(2)]
+    if all(amount > error for amount, error in zip(overlaps,tolerance)):
+        return 'overlap'
+    if all(amount >= -error for amount, error in zip(overlaps,tolerance)):
+        return 'touch'
     return 'disjoint'
 
 
-# 组合题面、私有答案和评分类型，并附加任务专用字段。
+# Combine question text, private answers, and scoring types, appending task-specific fields.
 def result(text,answer,kind='numeric',**extra):
     return {'question':text,'answer':answer,'scorer':kind,**extra}
 
 
-# 从私有场景计算目标与参考对象的几何关系，生成所选几何任务及评分依据。
+# Compute geometric relationships between target and reference objects from private scenes to generate selected geometry tasks and scoring criteria.
 def task(scene,nid,op):
     obs=scene['objects'];target=next(o for o in obs if o['id']==scene['target_id']);ref=next(o for o in obs if o['id']==scene['reference_id'])
     t,r=target['id'],ref['id'];p,q=center(target),center(ref);others=[o for o in obs if o['id']!=t]
@@ -134,7 +145,8 @@ def task(scene,nid,op):
           'contact_count':('How many other bounding regions touch or intersect target?',sum(relation(target,o)!='disjoint' for o in others)),
           'reachable_set':('List IDs connected to target through bounding region intersections, including target.',next(c for c in components if t in c))}
     elif nid=='N10':
-        category=scene['category'];matches=[o for o in obs if o['shape']==category];key=lambda o:o['id']
+        category = scene['category']
+        matches = [o for o in obs if o['shape'] == category]
         boxes=lambda a:{o['id']:bbox(o) for o in a}
         values={'all_boxes':('Give {object_id: [xmin,ymin,xmax,ymax]} for every labeled bounding rectangle.',boxes(obs)),
           'category_boxes':(f'Give bounding boxes for all {category} objects.',boxes(matches)),
@@ -150,6 +162,13 @@ def task(scene,nid,op):
           'missing_category':(f'Is category {category} absent?',not matches)}
     elif nid=='N11':
         b=bbox(target);px=lambda v:[20+60*x for x in v];corners={'top_left':[0,0],'top_right':[10,0],'bottom_left':[0,10],'bottom_right':[10,10]}
+        if op == 'correction':
+            rng = random.Random(f'{scene["seed"]}:N11:correction')
+            dx, dy = [rng.choice([-1,1])*rng.uniform(.15,.55) for _ in range(2)]
+            scale_x, scale_y = [rng.uniform(.62,1.38) for _ in range(2)]
+            guess = [round(p[i%2] + [dx,dy][i%2] + (v-p[i%2])*[scale_x,scale_y][i%2],3)
+                     for i,v in enumerate(b)]
+            return result(f'{title}Correct this erroneous bounding box to the actual one: {guess}.', b)
         values={'center':('Give target center [x,y] in grid units.',p),'bbox':('Give its bounding rectangle [xmin,ymin,xmax,ymax] in grid units.',b),
           'center_pixels':('Give target center in pixels, origin at top left.',px(p)),
           'bbox_pixels':('Give target bounding rectangle in pixels.',px(b)),
@@ -157,22 +176,30 @@ def task(scene,nid,op):
           'quadrant':('Name target quadrant relative to (5,5), using top_left/top_right/bottom_left/bottom_right.',('top_' if p[1]<5 else 'bottom_')+('left' if p[0]<5 else 'right')),
           'nearest_corner':('Which grid corner is nearest the target center?',min(corners,key=lambda k:distance(p,corners[k]))),
           'visible_area':('Give the area of the target bounding rectangle.',area(target)),
-          'correction':(f'Correct this erroneous bounding box to the actual one: {[round(v+(.3 if i%2==0 else -.4),3) for i,v in enumerate(b)]}.',b),
           'translation_to_center':('Give [dx,dy] to move the target center to (5,5).',[5-p[0],5-p[1]]),
           'region':('Give its 3x3 grid cell as [column,row], zero based from top left.',[min(2,int(p[0]/(10/3))),min(2,int(p[1]/(10/3)))])}
     elif nid=='N12':
-        fact=lambda a,b:[a['id'],'left_of' if center(a)[0]<center(b)[0] else 'right_of',b['id']]
-        vf=lambda a,b:[a['id'],'above' if center(a)[1]<center(b)[1] else 'below',b['id']]
+        def fact(a, b, axis=0):
+            lower, equal, upper = ('left_of', 'same_x', 'right_of') if axis == 0 else ('above', 'same_y', 'below')
+            first, second = center(a)[axis], center(b)[axis]
+            label = equal if first == second else lower if first < second else upper
+            return [a['id'], label, b['id']]
+
+        if op in {'horizontal_fact', 'all_pair_facts', 'target_facts', 'scene_facts', 'bounded_description'}:
+            title += 'Use left_of, same_x or right_of for horizontal center comparisons. '
+        if op in {'vertical_fact', 'scene_facts'}:
+            title += 'Use above, same_y or below for vertical center comparisons. '
+
         facts=[fact(a,b) for a,b in combinations(obs,2)]
         values={'horizontal_fact':('Express target/reference horizontal relation as [subject,relation,object].',fact(target,ref)),
-          'vertical_fact':('Express vertical relation using above/below.',vf(target,ref)),
+          'vertical_fact':('Express target/reference vertical relation as [subject,relation,object].',fact(target, ref, axis=1)),
           'distance_fact':('Express nearest-object fact as [target,nearest,other].',[t,'nearest',ordered[0]['id']]),
           'size_fact':('Express bounding area comparison using larger_than/smaller_than.',[t,'larger_than' if area(target)>area(ref) else 'smaller_than',r]),
           'direction_fact':('Express target heading as [target,heading_degrees,value].',[t,'heading_degrees',target['heading']]),
           'topology_fact':('Express bounding-region relation as [subject,relation,object].',[t,relation(target,ref),r]),
           'all_pair_facts':('Give horizontal facts for all ID-ordered pairs.',facts),
           'target_facts':('Give horizontal facts from target to each other object in ID order.',[fact(target,o) for o in sorted(others,key=lambda o:o['id'])]),
-          'scene_facts':('Give horizontal then vertical facts for target/reference.',[fact(target,ref),vf(target,ref)]),
+          'scene_facts':('Give horizontal then vertical facts for target/reference.',[fact(target,ref),fact(target, ref, axis=1)]),
           'ranked_description':('Give IDs in left-to-right order, ties by ID.',ids(sorted(obs,key=lambda o:(center(o)[0],o['id'])))),
           'motion_facts':('Describe the direction the target marker faces using right/down/left/up.', ['right','down','left','up'][int((target['heading']+45)//90)%4]),
           'bounded_description':('Give horizontal facts only for other centers within 3 units of target.',[fact(target,o) for o in sorted(others,key=lambda o:o['id']) if distance(p,center(o))<=3])}

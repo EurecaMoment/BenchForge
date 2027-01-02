@@ -4,7 +4,7 @@ export const name = 'benchforge-summary-policy';
 export const inject = ['systemPrompt'];
 export const Config = Schema.object({targetTokens: Schema.number().step(1).min(1000).max(8000).default(4000)});
 
-/** 通过预设的标准提示词入口约束检查点长度，自动与手动压缩都能从原生日志重建该要求。 */
+/** Constrain checkpoint length via preset standard prompt entries; automatic and manual compression can reconstruct this requirement from native logs. */
 export function apply(ctx, {targetTokens}) {
   ctx.systemPrompt.section({name, order: 550, text: () =>
     `When asked to produce a compaction checkpoint for this BenchForge conversation, aim for at most ${targetTokens} tokens. ` +

@@ -3,9 +3,9 @@ from capabilities.scene_authoring.contracts.scene_program import SCENE_V1_MAX_OB
 from capabilities.scene_authoring.contracts.scene_program import SCENE_V2_MAX_OBJECTS
 from capabilities.scene_authoring.contracts.scene_program import APPEARANCE_FIELDS
 from capabilities.scene_authoring.catalog.native import ASSETS
+from capabilities.scene_authoring.catalog.environments import ENVIRONMENTS
 from capabilities.scene_authoring.contracts.mounting import CONTRACT as MOUNTING_CONTRACT
 
-# 返回场景编写合同的机器可读能力摘要，不进行运行时能力探测。
 def scene_contract_capabilities():
     """Machine-readable summary for DSH and planners; no runtime probing."""
     return {
@@ -27,11 +27,13 @@ def scene_contract_capabilities():
             'unsupported': ['texture_id', 'uv_scale_m', 'texture_tint', 'native_opacity_multiplier', 'ior', 'specular'],
             'imported_materials': 'source-authored materials must be supported by the deployed renderer'},
         'texture_ids': [],
-        'environment_maps': {},
+        'environment_maps': {identity: {key: value for key, value in record.items() if key not in {'path', 'root'}}
+                             for identity, record in ENVIRONMENTS.items()},
         'lighting_controls': {'kinds': ['environment', 'area'],
             'area_size': 'width and height in meters',
             'intensity': 'direct linear radiance input; not calibrated lux',
-            'unsupported': ['temperature', 'environment_id', 'cast_shadows']},
+            'environment_id': 'choose a registered HDR map from environment_maps for directional illumination and reflections',
+            'unsupported': ['temperature', 'cast_shadows']},
         'render_controls': {'renderers': ['PathTracing', 'RaytracedLighting'],
             'min_samples_per_pixel': 1, 'min_image_size': 64,
             'runtime_limits': 'SimulationService.Health: native_rtx, max_image_size, max_samples_per_pixel, max_views',
@@ -39,7 +41,7 @@ def scene_contract_capabilities():
             'camera_count': 'all authored views retained across batches', 'exposure': 0},
         'outdoor_geometry':{'allowed':True,'method':'explicitly create outdoor objects with supported kinds and registered assets',
             'limits':'respect scene bounds; preserve synthetic/program provenance; HDR images alone are not geometry or GT'},
-        'layout_guidance':{'design_tool':'benchforge_layout','workflow':'provide expected object inventory; FastFLUX prepares a reference, FastSAM3 and FastDA3 analyze it, and ordinary visible objects including static robot shells default to registered FastTrellis meshes','outputs':['design reference','segmentation overlay','editable image-derived positions and sizes','registered asset IDs'],'prepared_source':{'mode':'reference','design_task_id':'completed layout task ID'},'modes':['generate','edit','reference'],'camera':'provided calibration or recorded virtual-camera assumption','authority':'predictions guide an editable SceneProgram; native Isaac provides GT','native_exceptions':'fixed architectural structure and explicitly articulated/control bodies; select a live-verified Isaac asset with joints and drives'},
+        'layout_guidance':{'design_tool':'benchforge_layout','workflow':'FastFLUX prepares a reference; the session vision model identifies visible instances, FastSAM3 and FastDA3 analyze the original view, and ordinary visible objects including static robot shells default to registered FastTrellis meshes','outputs':['design reference','segmentation overlay','editable image-derived positions and sizes','registered asset IDs'],'prepared_source':{'mode':'reference','design_task_id':'completed layout task ID'},'modes':['generate','edit','reference'],'camera':'provided calibration or recorded virtual-camera assumption','authority':'predictions guide an editable SceneProgram; native Isaac provides GT','native_exceptions':'fixed architectural structure and explicitly articulated/control bodies; select a live-verified Isaac asset with joints and drives'},
         'executable_interactions': [],
         'native_trajectories': {'tool': 'benchforge_isaac_sim',
             'operations': ['asset.import', 'scene.inspect', 'scene.edit', 'physics.step', 'world.observe', 'scene.capture'],

@@ -1,4 +1,4 @@
-"""采集期间数据库短暂不可用时保留原生作业，仍执行取消和租约隔离。"""
+"""Preserve native jobs during brief database unavailability during collection, while still executing cancellation and lease isolation."""
 from threading import Event
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -6,7 +6,8 @@ from tempfile import TemporaryDirectory
 import time
 import unittest
 from unittest.mock import Mock, patch
-from sqlalchemy.exc import OperationalError, TimeoutError as DatabaseTimeout
+from psycopg.errors import IdleInTransactionSessionTimeout
+from sqlalchemy.exc import InternalError, OperationalError, TimeoutError as DatabaseTimeout
 
 from pipelines.scene_production.stage_control import StageControl
 from server.http_api import request_error_status
@@ -36,6 +37,17 @@ class StageControlTests(unittest.TestCase):
             self.assertEqual(request_error_status('POST',error),503)
         self.store.snapshot.assert_not_called()
 
+    def test_idle_transaction_timeout_can_renew_the_same_lease(self):
+        timeout = InternalError(None, None, IdleInTransactionSessionTimeout())
+        self.assertEqual(request_error_status('POST', timeout), 503)
+        self.store.run_state.side_effect = timeout
+        self.assertFalse(self.signal.is_set())
+        self.store.renew_stage.side_effect = [timeout, True, False]
+        with patch.object(self.signal.done, 'wait', return_value=False) as wait:
+            self.signal.renew()
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [15, 2, 15])
+        self.assertFalse(self.signal.canceled)
+
     def test_lost_lease_detaches_without_asking_isaac_to_cancel(self):
         self.signal.deadline = time.monotonic() - 1
         self.assertTrue(self.signal.is_set())
@@ -63,7 +75,7 @@ class StageControlTests(unittest.TestCase):
         self.assertIsNone(capture_identity([{**intent,'layout':{'mode':'generate'}}],submitted,design))
 
     def test_concurrent_duplicate_submissions_share_a_run_only_while_active(self):
-        """在独立 PostgreSQL 库验证真实锁、别名重试、终态重采及会话隔离。"""
+        """Verify real locks, alias retries, terminal state re-collection, and session isolation in an independent PostgreSQL database."""
         database_url=use_postgres(self)
         with TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -84,3 +96,15 @@ class StageControlTests(unittest.TestCase):
                 store.update(a+'.scene0',state='FAILED_FINAL')
                 self.assertEqual(a,submit('second','second',parent))
                 self.assertNotEqual(a,submit('recapture','second',parent))
+
+
+def test_plan_edit_preserves_frozen_allocations():
+    from server.plan_edit import _edited_selections
+
+    row = {'template_id': 'example', 'count': 25, 'selection_reason': 'original'}
+    selected = {'template_ids': ['example'], 'count': 25, 'reason': 'original',
+                'difficulty_band': 'Challenge', 'instance_quota': {'instances': 2}}
+    plan = {'assessment': {'coverage': [row]}, 'inputs': {'selections': [selected]}}
+    assert _edited_selections(plan, [row]) == [selected]
+    assert _edited_selections(plan, [{**row, 'count': 27, 'selection_reason': 'updated'}]) == [
+        {**selected, 'count': 27, 'reason': 'updated'}]

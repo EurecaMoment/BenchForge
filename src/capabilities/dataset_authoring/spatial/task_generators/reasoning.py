@@ -10,7 +10,7 @@ from capabilities.dataset_authoring.spatial.task_generators.geometry import area
 from capabilities.dataset_authoring.spatial.task_generators.graph import task as graph_task
 
 
-# 按坐标变换、动力学和反事实规则生成推理任务及可重算答案。
+# Generate reasoning tasks and recomputable answers using coordinate transforms, dynamics, and counterfactual rules.
 def task(scene,nid,op):
     a,b=scene['objects'][:2];p,q=a['position'],b['position'];w,h=a['size'];rw,rh=b['size']
     trans=scene['transform'];angle=trans['angle'];origin=trans['origin']
@@ -91,23 +91,25 @@ def task(scene,nid,op):
     elif nid=='N21':
         order=sorted(scene['objects'],key=lambda o:o['position'][0]);names=[o['id'] for o in order]
         facts=[[names[i],'left_of',names[i+1]] for i in range(len(names)-1)]
-        if scene['seed']%3==0:facts.append([names[-1],'left_of',names[0]])
-        vertical_known=scene['seed']%2==0
+        consistent = not scene.get('closing_edge', scene['seed'] % 3 == 0)
+        if not consistent:facts.append([names[-1],'left_of',names[0]])
+        vertical_known = scene.get('vertical_known', scene['seed'] % 2 == 0)
         if vertical_known:facts.append([names[0],'above',names[-1]])
+        if scene.get('reorder_facts'):
+            facts[1:] = reversed(facts[1:])
         inputs={'facts':facts,'semantics':'left_of is strict and transitive; only logical consequences count','target':names[0],'reference':names[-1]}
-        consistent=scene['seed']%3!=0
         values={'transitive':('If facts are consistent, is target left of reference? Otherwise answer inconsistent.',True if consistent else 'inconsistent'),
           'inverse':('Express the inverse of the first fact.',[facts[0][2],'right_of',facts[0][0]]),
           'consistent':('Can all strict ordering facts be true?',consistent),
           'entailed':('List all entailed left_of pairs if consistent; otherwise answer inconsistent.',[[names[i],names[j]] for i in range(len(names)) for j in range(i+1,len(names))] if consistent else 'inconsistent'),
           'unknown_relation':('Can the vertical ordering of target and reference be determined from an explicit vertical fact?',vertical_known),
           'relation_chain':('Give the chain of IDs from target to reference if consistent; otherwise inconsistent.',names if consistent else 'inconsistent'),
-          'ordering':('Give a left-to-right ordering satisfying all facts, or null if impossible.',names if consistent else None),
+          'ordering':('Give a left-to-right ordering satisfying all left_of relations, or null if impossible.',names if consistent else None),
           'between':('List IDs strictly between target and reference, or inconsistent.',names[1:-1] if consistent else 'inconsistent'),
           'contradiction':('Does the fact set contain a contradiction?',not consistent),
           'reachable':('Is target reachable from reference following only left_of facts?',not consistent),
           'relation_set':('Give deduplicated original facts sorted lexicographically.',sorted(facts)),
-          'constraint_solution':('Give {ID: integer x} satisfying all facts, or null.',{n:i for i,n in enumerate(names)} if consistent else None)}
+          'constraint_solution':('Give {ID: integer x} satisfying all left_of relations, or null if impossible.',{n:i for i,n in enumerate(names)} if consistent else None)}
     else:raise KeyError((nid,op))
     text,answer=values[op]
     if nid=='N21' and op in ['constraint_solution','ordering']:

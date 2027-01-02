@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 
 
-# 从通过验收且版本匹配的原生动作录像提取可用于轨迹证据的执行片段。
+# Extract execution segments suitable for trajectory evidence from native action recordings that passed acceptance and match the version.
 def native_episodes(directory, receipt):
     directory = Path(directory).resolve()
     evidence = json.loads((directory / 'capture/evidence.json').read_text(encoding='utf-8'))
